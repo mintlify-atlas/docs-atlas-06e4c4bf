@@ -1,0 +1,60 @@
+---
+title: "Performance Samples: Vulkan Optimization Best Practices"
+description: "Explore Vulkan performance samples with real-time GPU profiling that shows measurable optimization impact across mobile and desktop platforms."
+keywords: ["vulkan", "performance", "optimization", "gpu profiling", "mobile", "hwcpipe", "bandwidth"]
+---
+
+The Vulkan performance samples demonstrate how to use specific Vulkan features and functions to achieve optimal rendering performance. Unlike purely illustrative samples, each performance sample is designed to show measurable, real-world impact: the sample UI exposes toggles that let you switch between optimized and naive approaches at runtime while HWCPipe streams live GPU counters — external read/write bytes, fragment cycles, frame times — directly into the sample overlay so you can observe the difference immediately.
+
+<Note>
+Many of these samples were developed against Arm Mali GPU hardware and the profiling screenshots use Arm Streamline Performance Analyzer. However, the Vulkan best practices themselves apply to all tile-based GPU architectures (including Qualcomm Adreno and Imagination PowerVR) and the majority are equally relevant on desktop GPUs.
+</Note>
+
+## Samples
+
+<CardGroup cols={2}>
+  <Card title="Render passes" icon="layer-group" href="/samples/performance/render-passes">
+    How attachment load/store ops and subpasses reduce bandwidth on tile-based GPUs.
+  </Card>
+  <Card title="Pipeline cache" icon="database" href="/samples/performance/pipeline-cache">
+    Save and reload `VkPipelineCache` across runs to avoid expensive shader recompilation.
+  </Card>
+  <Card title="Descriptor management" icon="table-list" href="/samples/performance/descriptor-management">
+    Strategies for managing descriptor pools and sets to minimize CPU overhead.
+  </Card>
+  <Card title="Texture compression" icon="image" href="/samples/performance/texture-compression">
+    ASTC, BCn, and Basis Universal (KTX2) compression formats with live bandwidth comparisons.
+  </Card>
+</CardGroup>
+
+## All performance samples
+
+| Sample | What it demonstrates |
+|---|---|
+| AFBC | Arm Frame Buffer Compression — up to 50% framebuffer bandwidth reduction on Mali GPUs |
+| Command buffer usage | Multi-threaded secondary command buffer recording to reduce CPU frame time |
+| Constant data | Push constants vs UBOs vs SSBOs — per-vendor performance comparison |
+| Descriptor management | Descriptor pool and set caching strategies |
+| Image compression control | `VK_EXT_image_compression_control` — fixed-rate compression with bandwidth visualization |
+| Layout transitions | Correct `oldLayout` usage to avoid defeating GPU optimizations |
+| MSAA | Efficient multisample anti-aliasing on tile-based renderers |
+| Multi-draw indirect | GPU-side draw call generation with `vkCmdDrawIndexedIndirect` |
+| Multithreading render passes | Parallel command buffer recording across multiple render passes |
+| Pipeline barriers | Efficient memory dependency configuration to avoid excess synchronization |
+| Pipeline cache | `VkPipelineCache` serialization across application runs |
+| Render passes | Load/store ops and subpass dependencies for tile memory efficiency |
+| Specialization constants | Constants baked at pipeline creation vs runtime UBO reads |
+| Subpasses | On-chip tile memory reuse using render pass subpasses |
+| Surface rotation | Performance cost of app-side vs compositor-side rotation on mobile |
+| Swapchain images | Swapchain image count and its effect on CPU–GPU pipelining |
+| Texture compression | ASTC/BCn/Basis Universal format selection and bandwidth impact |
+| Wait idle | `vkDeviceWaitIdle` vs fence synchronization overhead |
+| 16-bit arithmetic | FP16 vs FP32 throughput with 16-bit storage extension |
+| 16-bit storage I/O | FP16 varyings via `VK_KHR_16bit_storage` bandwidth savings |
+| Async compute | Overlapping compute and graphics work across multiple queues |
+
+## Real-time profiling with HWCPipe
+
+All performance samples integrate HWCPipe, Arm's hardware counter library, to surface live GPU metrics inside the sample overlay. Counters such as external read bytes per second, external write bytes per second, and fragment cycles per second are graphed in real time so you can observe the cost of each configuration change without a separate profiling tool.
+
+For deeper analysis, the READMEs for each sample include Streamline Performance Analyzer traces that confirm the CPU and GPU-side effects shown in the in-app graphs.

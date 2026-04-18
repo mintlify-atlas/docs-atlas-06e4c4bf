@@ -1,0 +1,163 @@
+---
+title: "Contributing to Vulkan Samples"
+description: "Code of conduct, contributor license agreement, coding standards, PR checklist, and quality checks for the Vulkan Samples repository."
+---
+
+The Vulkan Samples repository welcomes contributions that demonstrate Vulkan API usage, extension usage, best practices, performance guidance, or unique Vulkan use cases. Before you open a pull request, review the requirements below so your contribution can be approved efficiently and become a valuable addition to the project.
+
+## Code of conduct
+
+This repository is managed by the Khronos Group. All interactions — issues, pull requests, and discussions — must follow the [Khronos Code of Conduct](https://www.khronos.org/developers/code-of-conduct). Aggressive or derogatory language is prohibited. Keep all discussion friendly and civil.
+
+## Contributor license agreement
+
+<Note>
+  When you submit a pull request, you must electronically sign the Khronos Contributor License Agreement (CLA) for the repository using CLA-Assistant. The CLA only permits samples to be licensed under the Apache 2.0 license.
+</Note>
+
+## Submitting a pull request
+
+<Steps>
+  <Step title="Fork the repository">
+    Fork [KhronosGroup/Vulkan-Samples](https://github.com/KhronosGroup/Vulkan-Samples) and create a branch for your contribution.
+  </Step>
+
+  <Step title="Add your contribution">
+    Follow the [Creating a sample](/contributing/creating-a-sample) guide to scaffold your sample and associated build files. Ensure the sample is placed in the correct category sub-folder under `samples/`.
+  </Step>
+
+  <Step title="Meet the general requirements">
+    - Place the sample in its own sub-folder inside `/samples/api/`, `/samples/performance/`, or `/samples/extensions/`. Use a short, descriptive `snake_case` folder name.
+    - Include a `README.adoc` and, ideally, a tutorial file with a detailed explanation and best-practice summary.
+    - Verify the sample complies with the Vulkan specification and validates cleanly against a recent version of the Vulkan validation layers (built from source or from the latest Vulkan SDK).
+    - Confirm the sample builds and runs on Windows, Linux, macOS, and Android. If you cannot verify all platforms, document the exceptions in the sample's README.
+  </Step>
+
+  <Step title="Run quality checks">
+    Install and configure pre-commit to run formatting, linting, and copyright checks automatically:
+
+    ```bash
+    pip install pre-commit
+    pre-commit install
+    ```
+
+    If you prefer to run checks manually:
+
+    ```bash
+    # Run clang-format against main
+    ./scripts/clang_format.py main
+
+    # Run copyright checks and auto-fix headers
+    ./scripts/copyright.py main --fix
+    ```
+  </Step>
+
+  <Step title="Open the pull request">
+    Submit a pull request on GitHub. Complete the PR template — both the General Checklist and, for new or modified samples, the Sample Checklist. The CLA-Assistant bot will prompt you to sign the Khronos CLA if you have not already done so.
+  </Step>
+
+  <Step title="Respond to code review">
+    All submissions, including those by project members, are reviewed by the Khronos Membership. Address reviewer feedback and push updates to your branch. For details on the review process, see the [Review Process wiki page](https://github.com/KhronosGroup/Vulkan-Samples/wiki/Review-Process).
+  </Step>
+</Steps>
+
+## PR checklist
+
+The following items are taken directly from the pull request template. Confirm each before requesting review.
+
+**General checklist:**
+
+- Code follows the project coding style
+- File licenses have been reviewed
+- Added functions are commented in line with Doxygen
+- Hard-to-understand code is commented
+- No new compiler warnings introduced
+- No new validation layer errors or warnings
+- Existing framework and helper functions used where possible
+- No regressions introduced
+- Every sample tested and runs correctly
+- PR describes the scope and expected impact of changes
+- Copyright headers updated to reflect the current year
+- Changes build on Windows, Linux, macOS, and Android (or exceptions are documented)
+
+**Sample checklist** (new or modified samples only):
+
+- Sample tested on at least one compliant Vulkan implementation
+- Vendor-specific samples tagged appropriately in `CMakeLists.txt`
+- Implementation under test is stated in the PR description
+- Dependent assets merged and published in downstream modules
+- Summary paragraph added to the category README (e.g., `samples/api/README.adoc`)
+- Tutorial `README.md` added to the sample folder
+- Link added to the Antora navigation file
+
+## Code style
+
+<AccordionGroup>
+  <Accordion title="Formatting with clang-format">
+    A `.clang-format` file is included in the repository. Use `clang-format -style=file` to verify and apply formatting. The project recommends **clang-format-15**, which is compatible with the styles defined in the `.clang-format` file.
+
+    The `clang-format.py` script runs clang-format on all files that appear in `git diff` relative to a given branch:
+
+    ```bash
+    ./scripts/clang-format.py <branch_to_diff>
+    ```
+  </Accordion>
+
+  <Accordion title="Naming conventions">
+    The project follows a style consistent with the [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html). Use `snake_case` for file names, folder names, and identifiers. A sample must consistently apply a single code style throughout.
+  </Accordion>
+
+  <Accordion title="Copyright headers">
+    Every source file must begin with an Apache 2.0 copyright notice. Replace the bracketed fields with your own information:
+
+    ```text
+    Copyright [yyyy] [name of copyright owner]
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+    ```
+
+    When contributing to an existing file, add a new copyright year line beneath the existing ones. The CI build will fail if the copyright year is out of date.
+
+    Use the `copyright.py` script to check and automatically fix headers:
+
+    ```bash
+    ./scripts/copyright.py <branch_to_diff> --fix
+    ```
+  </Accordion>
+
+  <Accordion title="Documentation comments">
+    All public functions must be documented using Doxygen-compatible comments. The CI runs a Doxygen check; undocumented public interfaces will cause the build to fail.
+  </Accordion>
+</AccordionGroup>
+
+## Quality assurance tools
+
+The CI pipeline runs the following checks on every pull request:
+
+| Check | Tool | Script |
+|---|---|---|
+| Code formatting | clang-format-15 | `./scripts/clang_format.py` |
+| Copyright headers | copyright.py | `./scripts/copyright.py` |
+| Documentation | Doxygen | CI-managed |
+| Static analysis | Clang Tidy | CI-managed |
+
+Install pre-commit to run all of these locally before pushing:
+
+```bash
+pip install pre-commit
+pre-commit install
+```
+
+## Maintenance
+
+Once a sample is merged, the author is expected to maintain it. If the original author can no longer do so, they should identify a new maintainer who has agreed to take on that responsibility.

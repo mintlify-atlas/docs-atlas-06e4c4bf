@@ -1,0 +1,165 @@
+---
+title: "Instancing: Render Thousands of Objects Efficiently"
+description: "How Vulkan instancing works to render thousands of meshes in a single indexed draw call using a second vertex buffer bound at per-instance input rate."
+keywords: ["vulkan", "instancing", "vertex buffer", "per-instance", "vkCmdDrawIndexed", "VK_VERTEX_INPUT_RATE_INSTANCE", "draw call"]
+---
+
+Instancing is the technique of telling the GPU to draw the same mesh geometry multiple times in a single draw call, feeding each copy different per-instance data (position, rotation, scale, texture index) without re-submitting the command or duplicating the vertex data. In Vulkan this is expressed through the vertex input system: you bind a second `VkBuffer` at a different binding point with `VK_VERTEX_INPUT_RATE_INSTANCE`, so the GPU advances through that buffer once per drawn instance rather than once per vertex. The result is that one `vkCmdDrawIndexed` call renders all 8 192 rock meshes surrounding the planet scene in this sample.
+
+<Note>
+  The instance count is 8 192 on desktop and 4 096 on Android. The UI overlay displays the live instance count. Try increasing `INSTANCE_COUNT` in `instancing.h` to observe how the draw call cost stays nearly constant while the scene scales — this is the central performance argument for instancing.
+</Note>
+
+## What this sample covers
+
+- Defining a `InstanceData` struct for per-instance attributes (position, rotation, scale, texture array layer index).
+- Uploading instance data to a device-local buffer through a staging copy.
+- Binding two vertex buffers: binding 0 for per-vertex mesh data, binding 1 for per-instance data.
+- Declaring two `VkVertexInputBindingDescription` entries — one with `VK_VERTEX_INPUT_RATE_VERTEX`, one with `VK_VERTEX_INPUT_RATE_INSTANCE`.
+- Calling `vkCmdDrawIndexed` with `instanceCount` set to `INSTANCE_COUNT`.
+- Using a texture array (`textureCompressionBC` / `textureCompressionASTC_LDR`) so each instance can independently select a texture without requiring a separate descriptor or draw call.
+
+## Per-instance data layout
+
+The `InstanceData` struct (defined in `instancing.h`) packs the four per-instance attributes that differ between rock copies:
+
+```cpp
+struct InstanceData
+{
+    glm::vec3 pos;       // world-space position
+    glm::vec3 rot;       // Euler rotation angles
+    float     scale;     // uniform scale
+    uint32_t  texIndex;  // index into the rocks texture array
+};
+```
+
+An `InstanceBuffer` wrapper holds the allocated buffer and its descriptor:
+
+```cpp
+struct InstanceBuffer
+{
+    std::unique_ptr<vkb::core::BufferC> buffer;
+    size_t                              size = 0;
+    VkDescriptorBufferInfo              descriptor;
+} instance_buffer;
+```
+
+## Instance buffer setup
+
+Instance positions are distributed randomly across two concentric rings around the planet. The generated `std::vector<InstanceData>` is copied to the GPU via a staging buffer, then the staging buffer is released:
+
+```cpp
+// Generate random positions on two rings
+for (auto i = 0; i < INSTANCE_COUNT / 2; i++)
+{
+    glm::vec2 ring0{7.0f, 11.0f};
+    glm::vec2 ring1{14.0f, 18.0f};
+
+    float rho   = sqrt((pow(ring0[1], 2.0f) - pow(ring0[0], 2.0f))
+                       * uniform_dist(rnd_generator) + pow(ring0[0], 2.0f));
+    float theta = 2.0f * glm::pi<float>() * uniform_dist(rnd_generator);
+
+    instance_data[i].pos      = glm::vec3(rho * cos(theta),
+                                           uniform_dist(rnd_generator) * 0.5f - 0.25f,
+                                           rho * sin(theta));
+    instance_data[i].rot      = glm::vec3(glm::pi<float>() * uniform_dist(rnd_generator),
+                                           glm::pi<float>() * uniform_dist(rnd_generator),
+                                           glm::pi<float>() * uniform_dist(rnd_generator));
+    instance_data[i].scale    = 1.5f + uniform_dist(rnd_generator)
+                                     - uniform_dist(rnd_generator);
+    instance_data[i].texIndex = rnd_texture_index(rnd_generator);
+    instance_data[i].scale   *= 0.75f;
+    // outer ring...
+}
+
+// Upload via staging buffer to device-local memory
+vkb::core::BufferC staging_buffer =
+    vkb::core::BufferC::create_staging_buffer(get_device(), instance_data);
+
+instance_buffer.buffer = std::make_unique<vkb::core::BufferC>(
+    get_device(),
+    instance_buffer.size,
+    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+    VMA_MEMORY_USAGE_GPU_ONLY);
+
+VkBufferCopy copy_region = {};
+copy_region.size         = instance_buffer.size;
+vkCmdCopyBuffer(copy_command,
+                staging_buffer.get_handle(),
+                instance_buffer.buffer->get_handle(),
+                1, &copy_region);
+get_device().flush_command_buffer(copy_command, queue, true);
+```
+
+## Vertex input bindings and attributes
+
+The graphics pipeline for the rocks declares two bindings. Binding 0 advances at `VK_VERTEX_INPUT_RATE_VERTEX` (one entry per vertex drawn). Binding 1 advances at `VK_VERTEX_INPUT_RATE_INSTANCE` (one entry per instance):
+
+```cpp
+binding_descriptions = {
+    // Binding 0: mesh vertex layout — advances per vertex
+    vkb::initializers::vertex_input_binding_description(
+        0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX),
+    // Binding 1: instance data — advances per instance
+    vkb::initializers::vertex_input_binding_description(
+        1, sizeof(InstanceData), VK_VERTEX_INPUT_RATE_INSTANCE)};
+
+attribute_descriptions = {
+    // Per-vertex attributes (from binding 0)
+    vkb::initializers::vertex_input_attribute_description(
+        0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0),                   // location 0: position
+    vkb::initializers::vertex_input_attribute_description(
+        0, 1, VK_FORMAT_R32G32B32_SFLOAT, sizeof(float) * 3),   // location 1: normal
+    vkb::initializers::vertex_input_attribute_description(
+        0, 2, VK_FORMAT_R32G32_SFLOAT,    sizeof(float) * 6),   // location 2: uv
+    // Per-instance attributes (from binding 1)
+    vkb::initializers::vertex_input_attribute_description(
+        1, 3, VK_FORMAT_R32G32B32_SFLOAT, 0),                   // location 3: instancePos
+    vkb::initializers::vertex_input_attribute_description(
+        1, 4, VK_FORMAT_R32G32B32_SFLOAT, sizeof(float) * 3),   // location 4: instanceRot
+    vkb::initializers::vertex_input_attribute_description(
+        1, 5, VK_FORMAT_R32_SFLOAT,       sizeof(float) * 6),   // location 5: instanceScale
+    vkb::initializers::vertex_input_attribute_description(
+        1, 6, VK_FORMAT_R32_SINT,         sizeof(float) * 7),   // location 6: instanceTexIndex
+};
+```
+
+The vertex shader declares the per-instance inputs at locations 3–6, exactly mirroring these attribute descriptions. The GLSL declaration looks the same as per-vertex inputs — the distinction is entirely in the binding description's `inputRate` field.
+
+## Draw call
+
+Command buffer recording binds the two vertex buffers to their respective binding points and issues a single indexed draw call with `INSTANCE_COUNT` as the instance count:
+
+```cpp
+// Binding point 0: mesh vertex buffer
+vkCmdBindVertexBuffers(draw_cmd_buffers[i], 0, 1,
+                        rock_vertex_buffer.get(), offsets);
+// Binding point 1: per-instance data buffer
+vkCmdBindVertexBuffers(draw_cmd_buffers[i], 1, 1,
+                        &instance_buffer.buffer->get_handle(), offsets);
+vkCmdBindIndexBuffer(draw_cmd_buffers[i],
+                     rock_index_buffer->get_handle(), 0, VK_INDEX_TYPE_UINT32);
+
+// Draw INSTANCE_COUNT copies of the rock mesh in one call
+vkCmdDrawIndexed(draw_cmd_buffers[i],
+                 models.rock->vertex_indices,   // indexCount
+                 INSTANCE_COUNT,                // instanceCount
+                 0, 0, 0);
+```
+
+The same scene includes a non-instanced planet mesh rendered with `instanceCount = 1` and a fullscreen star-field background rendered with no vertex buffer at all (vertex positions are generated procedurally in the vertex shader).
+
+## Descriptor set layout
+
+The instanced rocks pipeline and the planet pipeline share the same descriptor set layout with two bindings: a uniform buffer at binding 0 (view/projection matrices and lighting) and a combined image sampler at binding 1. For the rocks, binding 1 points to a texture array (`load_texture_array`) so the per-instance `texIndex` can select the correct layer in the fragment shader without additional descriptors:
+
+```cpp
+std::vector<VkDescriptorSetLayoutBinding> set_layout_bindings = {
+    vkb::initializers::descriptor_set_layout_binding(
+        VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+        VK_SHADER_STAGE_VERTEX_BIT, 0),
+    vkb::initializers::descriptor_set_layout_binding(
+        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        VK_SHADER_STAGE_FRAGMENT_BIT, 1),
+};
+```

@@ -1,0 +1,108 @@
+{
+  "projectType": "general",
+  "projectName": "Vulkan Samples",
+  "projectDescription": "A comprehensive collection of Vulkan API samples, performance best-practice demos, and extension showcases for C++ graphics developers.",
+  "theme": "aspen",
+  "primaryColor": "#e26029",
+  "lightColor": "#7c2c7b",
+  "darkColor": "#f69c24",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "vulkan-basics",
+              "building/overview"
+            ]
+          },
+          {
+            "group": "Building",
+            "pages": [
+              "building/windows",
+              "building/linux",
+              "building/android",
+              "building/macos"
+            ]
+          },
+          {
+            "group": "Framework",
+            "pages": [
+              "framework/overview",
+              "framework/base-classes",
+              "framework/assets-and-shaders",
+              "framework/platform-support"
+            ]
+          },
+          {
+            "group": "Contributing",
+            "pages": [
+              "contributing/creating-a-sample",
+              "contributing/guidelines"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Samples",
+        "groups": [
+          {
+            "group": "API Samples",
+            "pages": [
+              "samples/api/overview",
+              "samples/api/hello-triangle",
+              "samples/api/compute-nbody",
+              "samples/api/texture-loading",
+              "samples/api/instancing"
+            ]
+          },
+          {
+            "group": "Performance Samples",
+            "pages": [
+              "samples/performance/overview",
+              "samples/performance/render-passes",
+              "samples/performance/pipeline-cache",
+              "samples/performance/descriptor-management",
+              "samples/performance/texture-compression"
+            ]
+          },
+          {
+            "group": "Extension Samples",
+            "pages": [
+              "samples/extensions/overview",
+              "samples/extensions/ray-tracing",
+              "samples/extensions/mesh-shading",
+              "samples/extensions/dynamic-rendering",
+              "samples/extensions/synchronization"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "100+ runnable Vulkan samples across API, performance, and extension categories",
+    "Real-time GPU performance profiling with HWCPipe integration",
+    "Cross-platform support: Windows, Linux, macOS, and Android",
+    "Both C-style and Vulkan-Hpp (C++ bindings) variants for all major samples",
+    "Framework with base classes, glTF/KTX asset loading, and scene graph",
+    "GLSL, HLSL, and Slang shader support compiled to SPIR-V at runtime",
+    "Best-practice tutorials covering render passes, memory, synchronization, and more",
+    "Extension samples for ray tracing, mesh shading, descriptor indexing, and other modern Vulkan features"
+  ],
+  "publicApiSurface": [
+    "VulkanSample (high-level base class)",
+    "ApiVulkanSample (low-level API base class)",
+    "HppVulkanSample / HppApiVulkanSample (Vulkan-Hpp variants)",
+    "vkb::PhysicalDevice::request_extension_features<T>()",
+    "load_scene() / load_model() / load_texture() / load_shader()",
+    "add_instance_extension() / add_device_extension()",
+    "set_api_version(VK_API_VERSION_x_x)",
+    "draw_gui() / on_update_ui_overlay(vkb::Drawer&)",
+    "./scripts/generate.py sample --name <Name> --category <category>",
+    "CMake options: VKB_BUILD_SAMPLES, VKB_BUILD_TESTS, VKB_VALIDATION_LAYERS, VKB_PROFILING"
+  ]
+}

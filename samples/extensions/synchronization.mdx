@@ -1,0 +1,208 @@
+---
+title: "Synchronization Extensions: VK_KHR_synchronization2"
+description: "How VK_KHR_synchronization2 simplifies Vulkan pipeline barriers and how VK_KHR_timeline_semaphore enables flexible CPU/GPU and GPU/GPU synchronization."
+keywords: ["Vulkan", "synchronization", "VK_KHR_synchronization2", "VK_KHR_timeline_semaphore", "pipeline barrier", "memory barrier", "semaphore"]
+---
+
+Correct GPU synchronization is one of the hardest parts of writing a Vulkan application. The original `vkCmdPipelineBarrier` API requires specifying source and destination pipeline stage masks as separate parameters from the access masks, making it easy to set contradictory combinations. `VK_KHR_synchronization2` redesigns this API: stage and access masks are combined into a single `VkMemoryBarrier2KHR` struct, a dedicated `VkDependencyInfoKHR` collects all barriers for a single call, and new fine-grained pipeline stage bits (`VK_PIPELINE_STAGE_2_*`) give you precise control without requiring catch-all stages like `VK_PIPELINE_STAGE_ALL_COMMANDS_BIT`. `VK_KHR_timeline_semaphore` addresses the binary semaphore model's limitations by introducing monotonically increasing 64-bit counter semaphores that support multiple waiters, out-of-order signal/wait, and host-side signal and wait.
+
+<Tip>
+Both `VK_KHR_synchronization2` and `VK_KHR_timeline_semaphore` were promoted to core Vulkan 1.3. On Vulkan 1.3 devices the un-suffixed function names (`vkCmdPipelineBarrier2`, `vkSignalSemaphore`, `vkWaitSemaphores`) are available without enabling any extension.
+</Tip>
+
+## Samples
+
+<Tabs>
+  <Tab title="synchronization_2">
+
+The `synchronization_2` sample implements an N-body particle system driven by a compute shader. Particle positions are written by the compute queue and consumed as vertex data by the graphics queue. The sample uses `VK_KHR_synchronization2` to express the necessary buffer ownership transfer barriers between these two queues.
+
+### Enabling the extension
+
+```cpp
+// From synchronization_2.cpp
+add_device_extension(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
+```
+
+The `synchronization2` feature must be requested:
+
+```cpp
+// From synchronization_2.cpp — request_gpu_features()
+REQUEST_REQUIRED_FEATURE(gpu, VkPhysicalDeviceSynchronization2FeaturesKHR, synchronization2);
+```
+
+### Graphics queue acquire barrier
+
+After the compute queue finishes writing particle positions, the graphics queue acquires ownership of the buffer before reading it as vertex data. With `VK_KHR_synchronization2` the stage and access masks are combined into `VkBufferMemoryBarrier2KHR`:
+
+```cpp
+// From synchronization_2.cpp — build_command_buffers()
+VkBufferMemoryBarrier2KHR buffer_barrier{};
+buffer_barrier.sType               = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2_KHR;
+buffer_barrier.srcAccessMask       = VK_ACCESS_2_NONE_KHR;
+buffer_barrier.dstAccessMask       = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT_KHR;
+buffer_barrier.srcStageMask        = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR;
+buffer_barrier.dstStageMask        = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT_KHR;
+buffer_barrier.srcQueueFamilyIndex = compute.queue_family_index;
+buffer_barrier.dstQueueFamilyIndex = graphics.queue_family_index;
+buffer_barrier.buffer              = compute.storage_buffer->get_handle();
+buffer_barrier.size                = compute.storage_buffer->get_size();
+
+VkDependencyInfoKHR dependency_info{};
+dependency_info.sType                    = VK_STRUCTURE_TYPE_DEPENDENCY_INFO_KHR;
+dependency_info.bufferMemoryBarrierCount = 1;
+dependency_info.pBufferMemoryBarriers    = &buffer_barrier;
+
+vkCmdPipelineBarrier2KHR(draw_cmd_buffers[i], &dependency_info);
+```
+
+### Graphics queue release barrier
+
+After drawing, the graphics queue releases ownership back to the compute queue:
+
+```cpp
+// From synchronization_2.cpp — build_command_buffers()
+VkBufferMemoryBarrier2KHR buffer_barrier{};
+buffer_barrier.sType               = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2_KHR;
+buffer_barrier.srcAccessMask       = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT_KHR;
+buffer_barrier.dstAccessMask       = VK_ACCESS_2_NONE_KHR;
+buffer_barrier.srcStageMask        = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT_KHR;
+buffer_barrier.dstStageMask        = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR;
+buffer_barrier.srcQueueFamilyIndex = graphics.queue_family_index;
+buffer_barrier.dstQueueFamilyIndex = compute.queue_family_index;
+buffer_barrier.buffer              = compute.storage_buffer->get_handle();
+buffer_barrier.size                = compute.storage_buffer->get_size();
+
+VkDependencyInfoKHR dependency_info{};
+dependency_info.sType                    = VK_STRUCTURE_TYPE_DEPENDENCY_INFO_KHR;
+dependency_info.bufferMemoryBarrierCount = 1;
+dependency_info.pBufferMemoryBarriers    = &buffer_barrier;
+
+vkCmdPipelineBarrier2KHR(draw_cmd_buffers[i], &dependency_info);
+```
+
+### Comparison: old vs. new barrier API
+
+| Original `vkCmdPipelineBarrier` | `VK_KHR_synchronization2` |
+|---------------------------------|--------------------------|
+| Stage masks are top-level parameters | Stage masks inside each barrier struct |
+| `VkBufferMemoryBarrier` with separate `srcAccessMask` / `dstAccessMask` | `VkBufferMemoryBarrier2KHR` with `srcStageMask` + `srcAccessMask` together |
+| `ALL_COMMANDS` often needed to avoid mistakes | Fine-grained `VK_PIPELINE_STAGE_2_*` bits available |
+| One call per barrier type | All barrier types in one `VkDependencyInfoKHR` |
+
+  </Tab>
+  <Tab title="timeline_semaphore">
+
+The `timeline_semaphore` sample implements Conway's Game of Life using two queues — an async compute queue for simulation and a graphics queue for presentation — synchronized exclusively through timeline semaphores. The sample deliberately uses out-of-order submission and multiple waiters to demonstrate the full API.
+
+### Creating a timeline semaphore
+
+```cpp
+// From timeline_semaphore README
+VkSemaphoreCreateInfo        create_info = vkb::initializers::semaphore_create_info();
+VkSemaphoreTypeCreateInfoKHR type_create_info{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO_KHR};
+
+type_create_info.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE_KHR;
+type_create_info.initialValue  = 0;
+create_info.pNext              = &type_create_info;
+
+VK_CHECK(vkCreateSemaphore(get_device().get_handle(), &create_info, nullptr, &timeline.semaphore));
+```
+
+### Signalling on the GPU
+
+A `VkTimelineSemaphoreSubmitInfoKHR` is chained through `pNext` of `VkSubmitInfo` to associate a counter value with each signal or wait semaphore:
+
+```cpp
+// From timeline_semaphore README — GPU signal
+VkSubmitInfo submit         = vkb::initializers::submit_info();
+submit.pSignalSemaphores    = &timeline.semaphore;
+submit.signalSemaphoreCount = 1;
+submit.pCommandBuffers      = &cmd;
+submit.commandBufferCount   = 1;
+
+VkTimelineSemaphoreSubmitInfoKHR timeline_info{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO_KHR};
+timeline_info.signalSemaphoreValueCount = 1;
+timeline_info.pSignalSemaphoreValues    = &timeline.timeline;
+
+submit.pNext = &timeline_info;
+
+VK_CHECK(vkQueueSubmit(signal_queue, 1, &submit, VK_NULL_HANDLE));
+```
+
+### Waiting on the GPU
+
+```cpp
+// From timeline_semaphore README — GPU wait
+const VkPipelineStageFlags wait_stages = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+
+VkSubmitInfo submit       = vkb::initializers::submit_info();
+submit.pWaitSemaphores    = &timeline.semaphore;
+submit.pWaitDstStageMask  = &wait_stages;
+submit.waitSemaphoreCount = 1;
+submit.pCommandBuffers    = &cmd;
+submit.commandBufferCount = 1;
+
+VkTimelineSemaphoreSubmitInfoKHR timeline_info{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO_KHR};
+timeline_info.waitSemaphoreValueCount = 1;
+timeline_info.pWaitSemaphoreValues    = &timeline.timeline;
+
+submit.pNext = &timeline_info;
+
+VK_CHECK(vkQueueSubmit(wait_queue, 1, &submit, VK_NULL_HANDLE));
+```
+
+### Waiting on the host
+
+The CPU can block until the semaphore reaches a specific counter value without needing a `VkFence`:
+
+```cpp
+// From timeline_semaphore README — host wait
+VkSemaphoreWaitInfoKHR wait_info{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO_KHR};
+wait_info.pSemaphores    = &semaphore;
+wait_info.semaphoreCount = 1;
+wait_info.pValues        = &value;
+VK_CHECK(vkWaitSemaphoresKHR(device->get_handle(), &wait_info, UINT64_MAX));
+```
+
+### Signalling from the host
+
+The host can advance the timeline counter to unblock GPU queues that are waiting. This is useful during teardown to drain worker threads without calling `vkDeviceWaitIdle`:
+
+```cpp
+// From timeline_semaphore README — host signal
+VkSemaphoreSignalInfoKHR signal_info{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO_KHR};
+signal_info.semaphore = semaphore;
+signal_info.value     = value;
+VK_CHECK(vkSignalSemaphoreKHR(device->get_handle(), &signal_info));
+```
+
+### Binary vs. timeline semaphore capabilities
+
+| Binary semaphore | Timeline semaphore |
+|------------------|--------------------|
+| Signal and wait must be 1:1 | Multiple queues can wait on the same counter value |
+| Completing a wait unsignals it | Counter only increases; past values remain valid |
+| Signal must be submitted before wait | Out-of-order submit is supported |
+| Cannot wait or signal from host | `vkWaitSemaphoresKHR` and `vkSignalSemaphoreKHR` work on host |
+| Many objects needed for in-flight frames | A single semaphore replaces N fences and M binary semaphores |
+
+### Out-of-order submission considerations
+
+Timeline semaphores support submitting a wait before the corresponding signal has been submitted. The driver defers the wait until the signal arrives. On single-queue implementations this can deadlock if no other queue can submit the signal. The sample uses a condition variable (`wait_pending` / `update_pending`) to hold back submissions on single-queue devices and avoid deadlocks.
+
+During teardown, use host signalling to unblock all waiting queues instead of relying on `vkDeviceWaitIdle`, which can deadlock when out-of-order submissions are in flight.
+
+  </Tab>
+</Tabs>
+
+## Pipeline stage and access mask reference
+
+The table below shows common synchronization scenarios and the correct stage/access pairs for `VK_KHR_synchronization2`.
+
+| Scenario | `srcStageMask` | `srcAccessMask` | `dstStageMask` | `dstAccessMask` |
+|----------|---------------|-----------------|---------------|-----------------|
+| Compute write → vertex read | `COMPUTE_SHADER` | `SHADER_WRITE` | `VERTEX_INPUT` | `VERTEX_ATTRIBUTE_READ` |
+| Transfer write → shader read | `ALL_TRANSFER` | `TRANSFER_WRITE` | `FRAGMENT_SHADER` | `SHADER_READ` |
+| Color attachment write → shader read | `COLOR_ATTACHMENT_OUTPUT` | `COLOR_ATTACHMENT_WRITE` | `FRAGMENT_SHADER` | `INPUT_ATTACHMENT_READ` |
+| Shader write → host read | `COMPUTE_SHADER` | `SHADER_WRITE` | `HOST` | `HOST_READ` |

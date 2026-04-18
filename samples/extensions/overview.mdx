@@ -1,0 +1,118 @@
+---
+title: "Extension Samples: Focused Vulkan API Extension Demos"
+description: "How extension samples show focused usage of specific Vulkan extensions with minimal abstraction, covering ray tracing, mesh shading, and synchronization."
+keywords: ["Vulkan", "extensions", "ray tracing", "mesh shading", "dynamic rendering", "synchronization", "samples"]
+---
+
+Extension samples each target a single Vulkan extension and show exactly what the API requires to use it — no framework helpers obscuring the relevant calls, no unrelated features mixed in. The goal is to give you a direct reference for enabling the extension, satisfying its prerequisites, and invoking its core commands. Each sample is self-contained and maps closely to a section of the Vulkan specification.
+
+<CardGroup cols={2}>
+  <Card title="Ray tracing" icon="bullseye" href="/samples/extensions/ray-tracing">
+    Hardware-accelerated ray tracing with VK_KHR_ray_tracing_pipeline, acceleration structures, shader binding tables, and inline ray queries.
+  </Card>
+  <Card title="Mesh shading" icon="shapes" href="/samples/extensions/mesh-shading">
+    GPU-driven rendering with VK_EXT_mesh_shader, replacing vertex input assembly with programmable mesh and task shaders.
+  </Card>
+  <Card title="Dynamic rendering" icon="paintbrush" href="/samples/extensions/dynamic-rendering">
+    Render pass-free rendering with VK_KHR_dynamic_rendering, including local reads as a subpass replacement.
+  </Card>
+  <Card title="Synchronization" icon="arrows-left-right" href="/samples/extensions/synchronization">
+    Simplified pipeline barriers with VK_KHR_synchronization2 and flexible CPU/GPU signalling with timeline semaphores.
+  </Card>
+</CardGroup>
+
+## All extension samples
+
+<AccordionGroup>
+  <Accordion title="Ray tracing">
+
+| Sample | Extension(s) | Description |
+|--------|-------------|-------------|
+| `ray_tracing_basic` | `VK_KHR_ray_tracing_pipeline`, `VK_KHR_acceleration_structure` | Basic scene with BLAS/TLAS, shader binding table, ray generation/miss/closest-hit shaders |
+| `ray_tracing_extended` | `VK_KHR_ray_tracing_pipeline`, `VK_KHR_acceleration_structure` | Animated scenes with static, moving, and deforming geometry; ambient occlusion; TLAS updates |
+| `ray_tracing_reflection` | `VK_KHR_ray_tracing_pipeline`, `VK_KHR_acceleration_structure`, `VK_EXT_descriptor_indexing`, `VK_EXT_scalar_block_layout` | Reflection and shadow rays using multiple geometries and materials |
+| `ray_tracing_invocation_reorder` | `VK_EXT_ray_tracing_invocation_reorder` | Optimize ray tracing by reordering shader invocations for better coherence |
+| `ray_tracing_position_fetch` | `VK_KHR_ray_tracing_position_fetch` | Access hit triangle vertex positions directly from the acceleration structure |
+| `ray_queries` | `VK_KHR_ray_query`, `VK_KHR_acceleration_structure` | Inline ray tracing in a fragment shader to cast dynamic shadows over a Sponza scene |
+
+  </Accordion>
+  <Accordion title="Rendering">
+
+| Sample | Extension(s) | Description |
+|--------|-------------|-------------|
+| `dynamic_rendering` | `VK_KHR_dynamic_rendering` | Replace render pass objects with `VkRenderingInfoKHR` and `vkCmdBeginRenderingKHR` |
+| `dynamic_rendering_local_read` | `VK_KHR_dynamic_rendering_local_read` | Use dynamic rendering local reads to fully replace render passes with multiple subpasses |
+| `mesh_shading` | `VK_EXT_mesh_shader` | Minimal mesh shader pipeline generating a triangle without vertex input assembly |
+| `mesh_shader_culling` | `VK_EXT_mesh_shader` | Per-meshlet frustum and occlusion culling in a task shader |
+| `graphics_pipeline_library` | `VK_EXT_graphics_pipeline_library` | Pre-build shared pipeline parts (vertex input, fragment output) to reduce run-time pipeline creation cost |
+| `shader_object` | `VK_EXT_shader_object` | Use shader objects to bind shaders without pipeline state objects |
+
+  </Accordion>
+  <Accordion title="Dynamic state">
+
+| Sample | Extension(s) | Description |
+|--------|-------------|-------------|
+| `extended_dynamic_state2` | `VK_EXT_extended_dynamic_state2` | Set depth bias, primitive restart, rasterizer discard, and patch control points dynamically |
+| `dynamic_blending` | `VK_EXT_extended_dynamic_state3` | Control blending parameters dynamically at command buffer record time |
+| `dynamic_line_rasterization` | `VK_EXT_line_rasterization`, `VK_EXT_extended_dynamic_state3` | Customize line rendering appearance dynamically |
+| `dynamic_multisample_rasterization` | `VK_EXT_extended_dynamic_state3` | Switch MSAA sample count dynamically without recreating pipelines |
+| `dynamic_primitive_clipping` | `VK_EXT_extended_dynamic_state3` | Configure depth clipping and primitive clipping via dynamic pipeline state |
+| `vertex_dynamic_state` | `VK_EXT_vertex_input_dynamic_state` | Change vertex input bindings and attribute descriptions dynamically |
+| `patch_control_points` | `VK_EXT_extended_dynamic_state2` | Set tessellation patch control point count dynamically |
+| `color_write_enable` | `VK_EXT_color_write_enable` | Toggle per-attachment color writes dynamically |
+| `logic_op_dynamic_state` | `VK_EXT_extended_dynamic_state2` | Change the logical blend operation dynamically |
+
+  </Accordion>
+  <Accordion title="Synchronization">
+
+| Sample | Extension(s) | Description |
+|--------|-------------|-------------|
+| `synchronization_2` | `VK_KHR_synchronization2` | Reworked memory barriers for compute and graphics queue synchronization in an N-body particle system |
+| `timeline_semaphore` | `VK_KHR_timeline_semaphore` | Out-of-order signal/wait, single-producer multi-consumer, and host signal/wait via a Game of Life implementation |
+
+  </Accordion>
+  <Accordion title="Memory">
+
+| Sample | Extension(s) | Description |
+|--------|-------------|-------------|
+| `buffer_device_address` | `VK_KHR_buffer_device_address` | Obtain raw GPU pointers to buffers and pass them through push constants or shader storage |
+| `memory_budget` | `VK_EXT_memory_budget` | Query per-heap memory budget and usage to adapt allocation strategies at runtime |
+| `sparse_image` | Core sparse binding | Partially back a large image with physical memory pages |
+
+  </Accordion>
+  <Accordion title="Descriptors">
+
+| Sample | Extension(s) | Description |
+|--------|-------------|-------------|
+| `descriptor_indexing` | `VK_EXT_descriptor_indexing` | Update-after-bind descriptor sets and non-uniform indexing into descriptor arrays |
+| `descriptor_buffer_basic` | `VK_EXT_descriptor_buffer` | Replace descriptor sets with resource descriptor buffers |
+| `push_descriptors` | `VK_KHR_push_descriptor` | Push descriptor updates inline in the command buffer instead of managing descriptor set objects |
+
+  </Accordion>
+  <Accordion title="Interoperability">
+
+| Sample | Extension(s) | Description |
+|--------|-------------|-------------|
+| `open_cl_interop` | `VK_KHR_external_memory`, `VK_KHR_external_semaphore` | Share an image and semaphores between OpenCL and Vulkan using cross-vendor extensions |
+| `open_gl_interop` | `VK_KHR_external_memory`, `VK_KHR_external_semaphore` | Render a procedural image in OpenGL and composite it into a Vulkan scene via shared memory |
+
+  </Accordion>
+  <Accordion title="Other">
+
+| Sample | Extension(s) | Description |
+|--------|-------------|-------------|
+| `conservative_rasterization` | `VK_EXT_conservative_rasterization` | Overestimate rasterization to generate fragments for every touched pixel |
+| `fragment_density_map` | `VK_EXT_fragment_density_map` | Use a density map attachment to control per-region fragment shading resolution |
+| `fragment_shader_barycentric` | `VK_KHR_fragment_shader_barycentric` | Access barycentric coordinates in the fragment shader |
+| `fragment_shading_rate` | `VK_KHR_fragment_shading_rate` | Control the number of fragment shader invocations per pixel, enabling foveated rendering |
+| `full_screen_exclusive` | `VK_EXT_full_screen_exclusive` | Request exclusive full-screen access for reduced latency presentation |
+| `host_image_copy` | `VK_EXT_host_image_copy` | Copy image data from host memory directly to device images without a staging buffer |
+| `portability` | `VK_KHR_portability_subset` | Include non-conformant Vulkan implementations such as MoltenVK in device enumeration |
+| `debug_utils` | `VK_EXT_debug_utils` | Name and group Vulkan objects to improve readability in debugging tools such as RenderDoc |
+| `calibrated_timestamps` | `VK_EXT_calibrated_timestamps` | Read GPU timestamps that are calibrated to a host clock domain |
+| `shader_debugprintf` | `VK_KHR_shader_non_semantic_info` | Use `debugPrintfEXT` in shaders to output per-invocation values during development |
+| `tensor_and_data_graph` | `VK_ARM_tensors`, `VK_ARM_data_graph` | Build data graph pipelines to execute neural networks on Arm hardware |
+| `conditional_rendering` | `VK_EXT_conditional_rendering` | Dynamically discard rendering commands using a GPU buffer without re-recording command buffers |
+
+  </Accordion>
+</AccordionGroup>

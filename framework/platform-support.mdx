@@ -1,0 +1,113 @@
+---
+title: "Cross-Platform Support: Windows, Linux, macOS, Android"
+description: "How the Vulkan Samples framework abstracts Windows, Linux, macOS, Android, and iOS platform differences, with HWCPipe counters and Tracy profiler support."
+---
+
+The framework handles all platform-specific work — window creation, surface creation, input event delivery, and application entry points — so that sample code is written once and runs everywhere. Each supported operating system has its own platform class that derives from a common `vkb::Application` base, and the framework selects the correct implementation at compile time.
+
+## Supported platforms
+
+| Platform | Entry point files |
+|---|---|
+| Windows | `platform/windows/windows_platform.h`, `windows_platform.cpp` |
+| Linux (X11 / Wayland via GLFW) | `platform/unix/unix_platform.h`, `unix_platform.cpp` |
+| Linux (direct-to-display) | `platform/unix/unix_d2d_platform.h`, `unix_d2d_platform.cpp` |
+| macOS / iOS | `platform/ios/ios_platform.h`, `ios_platform.mm` |
+| Android | `platform/android/android_platform.h`, `android_platform.cpp` |
+
+## Platform directory structure
+
+```
+framework/platform/
+├── android/
+│   ├── android_platform.cpp
+│   ├── android_platform.h
+│   ├── android_window.cpp
+│   └── android_window.h
+├── ios/
+│   ├── ios_platform.h
+│   ├── ios_platform.mm
+│   ├── ios_window.h
+│   └── ios_window.mm
+├── unix/
+│   ├── direct_window.cpp
+│   ├── direct_window.h
+│   ├── unix_d2d_platform.cpp
+│   ├── unix_d2d_platform.h
+│   ├── unix_platform.cpp
+│   └── unix_platform.h
+├── windows/
+│   ├── windows_platform.cpp
+│   └── windows_platform.h
+├── plugins/
+│   ├── plugin_base.h
+│   ├── plugin.cpp
+│   └── plugin.h
+├── application.cpp / application.h   — base Application class
+├── configuration.cpp / configuration.h
+├── glfw_window.cpp / glfw_window.h   — GLFW windowing (desktop)
+├── headless_window.cpp / headless_window.h
+├── input_events.cpp / input_events.h
+├── platform.cpp / platform.h
+└── window.cpp / window.h
+```
+
+The `platform.h` / `platform.cpp` pair defines `vkb::Platform`, the common base that owns the `Application` instance and drives the main loop. Each OS-specific platform class overrides `initialize()` to set up windowing and logging before calling `Platform::initialize()` which hands ownership to the application.
+
+## Plugin system
+
+The `platform/plugins/` directory contains a lightweight plugin mechanism (`plugin.h`, `plugin_base.h`) that allows optional features — GPU selection, benchmark mode, shading language selection — to be injected into the platform without modifying sample code. Plugins are registered with the platform before `initialize()` is called.
+
+## Window abstraction
+
+`window.h` declares `vkb::Window`, the abstract windowing interface. Concrete implementations are:
+
+- `GlfwWindow` — used on Linux and Windows desktops via GLFW.
+- `DirectWindow` (Linux direct-to-display) — `unix/direct_window.h`.
+- `AndroidWindow` — `android/android_window.h`.
+- `IosWindow` — `ios/ios_window.mm`.
+- `HeadlessWindow` — `headless_window.h`, for automated testing without a display.
+
+Every `Window` implementation provides `create_surface()` so `VulkanSample::prepare()` can obtain a `VkSurfaceKHR` without any platform-specific code in the sample itself.
+
+## Performance counters: HWCPipe
+
+On Arm-based devices the framework integrates [HWCPipe](https://github.com/ARM-software/HWCPipe) through the `stats/` subsystem. `HWCPipeStatsProvider` (`stats/hwcpipe_stats_provider.h`) implements the `StatsProvider` interface and surfaces hardware performance counters — GPU cycles, ALU utilization, bandwidth, cache hit rates — directly into the stats overlay.
+
+The stats subsystem has three providers that can be active simultaneously:
+
+| Provider | File | Data source |
+|---|---|---|
+| `FrameTimeStatsProvider` | `stats/frame_time_stats_provider.h` | CPU frame timing |
+| `VulkanStatsProvider` | `stats/vulkan_stats_provider.h` | Vulkan timestamp queries |
+| `HWCPipeStatsProvider` | `stats/hwcpipe_stats_provider.h` | Arm GPU hardware counters |
+
+The HPP variant `stats/hpp_stats.h` exposes the same functionality through Vulkan-Hpp types and is used internally by `VulkanSample<BindingType::Cpp>`.
+
+## Tracy profiler integration
+
+The framework optionally integrates the [Tracy](https://github.com/wolfpld/tracy) frame profiler. Tracy instrumentation is compiled in when the CMake option `VKB_PROFILING` is set to `ON`.
+
+<Note>
+The framework uses **Tracy v0.10.0**. If the Tracy Profiler UI version does not match the client version embedded in the sample binary, you will see a protocol mismatch error. Windows users can download the pre-built profiler from the [Tracy v0.10.0 release page](https://github.com/wolfpld/tracy/releases/tag/v0.10). On other platforms, build the profiler from source following the Tracy documentation. Tracy is not currently supported on Android builds.
+</Note>
+
+To enable profiling, pass `-DVKB_PROFILING=ON` at CMake configure time:
+
+```bash
+cmake -DVKB_PROFILING=ON ..
+```
+
+## Dear ImGui overlay
+
+The GUI system (`gui.h`) is available on all supported platforms. It renders an overlay showing FPS, frame time, and any stats counters that are active. Samples extend the overlay by overriding `draw_gui()` (high-level base class) or `on_update_ui_overlay(vkb::Drawer &)` (API base class). See [Base Classes](/framework/base-classes) for code examples.
+
+## macOS and portability
+
+On macOS and iOS, Vulkan is provided by MoltenVK. The framework handles the necessary portability extensions automatically:
+
+- `VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME` is requested as an optional instance extension when `VKB_ENABLE_PORTABILITY` is defined.
+- `VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME` is requested as an optional device extension.
+- MoltenVK layer settings are applied via `VK_EXT_layer_settings` when the extension is available.
+
+No sample-level code is needed to handle these differences.

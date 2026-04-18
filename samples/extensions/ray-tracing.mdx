@@ -1,0 +1,364 @@
+---
+title: "Ray Tracing Extensions: VK_KHR_ray_tracing_pipeline"
+description: "How to use Vulkan ray tracing extensions to implement hardware-accelerated ray casting, reflections, shadows, and inline ray queries in any shader stage."
+keywords: ["Vulkan", "ray tracing", "VK_KHR_ray_tracing_pipeline", "VK_KHR_acceleration_structure", "VK_KHR_ray_query", "BLAS", "TLAS", "shader binding table"]
+---
+
+Vulkan's ray tracing support is built on two complementary extensions. `VK_KHR_ray_tracing_pipeline` introduces a dedicated pipeline type with ray generation, miss, closest-hit, any-hit, and intersection shader stages, along with a shader binding table that maps geometry to hit shaders. `VK_KHR_acceleration_structure` provides the bottom-level (BLAS) and top-level (TLAS) acceleration structures that the GPU uses to traverse scene geometry efficiently. A third extension, `VK_KHR_ray_query`, allows any shader stage to trace rays inline without a separate pipeline. The samples below cover all three approaches with progressively more complex scenes.
+
+<Note>
+Ray tracing extensions require hardware support from NVIDIA RTX, AMD RDNA 2+, Intel Arc, or ARM Mali-G710+ GPUs. Always check `VkPhysicalDeviceRayTracingPipelineFeaturesKHR.rayTracingPipeline` and `VkPhysicalDeviceAccelerationStructureFeaturesKHR.accelerationStructure` before enabling these extensions.
+</Note>
+
+## Required extensions
+
+| Extension | Purpose |
+|-----------|---------|
+| `VK_KHR_acceleration_structure` | BLAS and TLAS build and traversal |
+| `VK_KHR_ray_tracing_pipeline` | Ray tracing pipeline and `vkCmdTraceRaysKHR` |
+| `VK_KHR_ray_query` | Inline ray tracing in any shader stage |
+| `VK_KHR_buffer_device_address` | Required by `VK_KHR_acceleration_structure` |
+| `VK_KHR_deferred_host_operations` | Required by `VK_KHR_acceleration_structure` |
+| `VK_EXT_descriptor_indexing` | Required by `VK_KHR_acceleration_structure` |
+| `VK_KHR_spirv_1_4` | Required by `VK_KHR_ray_tracing_pipeline` |
+| `VK_KHR_shader_float_controls` | Required by `VK_KHR_spirv_1_4` |
+
+## Samples
+
+<Tabs>
+  <Tab title="ray_tracing_basic">
+
+The `ray_tracing_basic` sample renders a single triangle using the official cross-vendor ray tracing extension. It establishes the minimal setup required: one BLAS containing triangle geometry, one TLAS with a single instance, a shader binding table with raygen/miss/closest-hit entries, and a storage image that receives the traced result before it is blitted to the swapchain.
+
+### Enabling the extensions
+
+```cpp
+// From ray_tracing_basic.cpp
+add_device_extension(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+add_device_extension(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
+
+// Prerequisites
+add_device_extension(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
+add_device_extension(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+add_device_extension(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME);
+add_device_extension(VK_KHR_SPIRV_1_4_EXTENSION_NAME);
+add_device_extension(VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME);
+```
+
+### Building the BLAS
+
+The bottom-level acceleration structure wraps triangle geometry. Buffers must carry `VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR` and `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`.
+
+```cpp
+// From ray_tracing_basic.cpp — create_bottom_level_acceleration_structure()
+VkAccelerationStructureGeometryKHR acceleration_structure_geometry{};
+acceleration_structure_geometry.sType        = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+acceleration_structure_geometry.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
+acceleration_structure_geometry.flags        = VK_GEOMETRY_OPAQUE_BIT_KHR;
+acceleration_structure_geometry.geometry.triangles.sType        = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
+acceleration_structure_geometry.geometry.triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
+acceleration_structure_geometry.geometry.triangles.vertexData   = vertex_data_device_address;
+acceleration_structure_geometry.geometry.triangles.maxVertex    = 3;
+acceleration_structure_geometry.geometry.triangles.vertexStride = sizeof(Vertex);
+acceleration_structure_geometry.geometry.triangles.indexType    = VK_INDEX_TYPE_UINT32;
+acceleration_structure_geometry.geometry.triangles.indexData    = index_data_device_address;
+
+VkAccelerationStructureBuildGeometryInfoKHR build_info{};
+build_info.sType         = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
+build_info.type          = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+build_info.flags         = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+build_info.geometryCount = 1;
+build_info.pGeometries   = &acceleration_structure_geometry;
+```
+
+### Shader binding table
+
+The SBT maps each shader group to a device-addressable buffer region. Each entry holds one shader group handle aligned to `shaderGroupHandleAlignment`.
+
+```cpp
+// From ray_tracing_basic.cpp — build_command_buffers()
+VkStridedDeviceAddressRegionKHR raygen_sbt{};
+raygen_sbt.deviceAddress = get_buffer_device_address(raygen_shader_binding_table->get_handle());
+raygen_sbt.stride        = handle_size_aligned;
+raygen_sbt.size          = handle_size_aligned;
+
+VkStridedDeviceAddressRegionKHR miss_sbt{};
+miss_sbt.deviceAddress = get_buffer_device_address(miss_shader_binding_table->get_handle());
+miss_sbt.stride        = handle_size_aligned;
+miss_sbt.size          = handle_size_aligned;
+
+VkStridedDeviceAddressRegionKHR hit_sbt{};
+hit_sbt.deviceAddress = get_buffer_device_address(hit_shader_binding_table->get_handle());
+hit_sbt.stride        = handle_size_aligned;
+hit_sbt.size          = handle_size_aligned;
+
+VkStridedDeviceAddressRegionKHR callable_sbt{};
+
+vkCmdTraceRaysKHR(cmd, &raygen_sbt, &miss_sbt, &hit_sbt, &callable_sbt, width, height, 1);
+```
+
+### Shader pipeline
+
+Shader groups are registered in a `VkRayTracingPipelineCreateInfoKHR`. Each group references shader stage indices by position in the `pStages` array.
+
+```cpp
+// From ray_tracing_basic.cpp — create_ray_tracing_pipeline()
+VkRayTracingPipelineCreateInfoKHR rt_pipeline_info{};
+rt_pipeline_info.sType                        = VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR;
+rt_pipeline_info.stageCount                   = static_cast<uint32_t>(shader_stages.size());
+rt_pipeline_info.pStages                      = shader_stages.data();
+rt_pipeline_info.groupCount                   = static_cast<uint32_t>(shader_groups.size());
+rt_pipeline_info.pGroups                      = shader_groups.data();
+rt_pipeline_info.maxPipelineRayRecursionDepth = 1;
+rt_pipeline_info.layout                       = pipeline_layout;
+VK_CHECK(vkCreateRayTracingPipelinesKHR(device, VK_NULL_HANDLE, VK_NULL_HANDLE,
+                                         1, &rt_pipeline_info, nullptr, &pipeline));
+```
+
+### Ray generation shader
+
+The ray gen shader runs once per pixel. It reconstructs a world-space ray from the inverse view/projection matrices and calls `traceRayEXT` against the TLAS.
+
+```glsl
+// shaders/ray_tracing_basic/glsl/raygen.rgen
+#version 460
+#extension GL_EXT_ray_tracing : enable
+
+layout(binding = 0, set = 0) uniform accelerationStructureEXT topLevelAS;
+layout(binding = 1, set = 0) uniform writeonly image2D image;
+layout(binding = 2, set = 0) uniform CameraProperties {
+    mat4 viewInverse;
+    mat4 projInverse;
+} cam;
+
+layout(location = 0) rayPayloadEXT vec3 hitValue;
+
+void main()
+{
+    const vec2 pixelCenter = vec2(gl_LaunchIDEXT.xy) + vec2(0.5);
+    const vec2 inUV        = pixelCenter / vec2(gl_LaunchSizeEXT.xy);
+    vec2 d = inUV * 2.0 - 1.0;
+
+    vec4 origin    = cam.viewInverse * vec4(0, 0, 0, 1);
+    vec4 target    = cam.projInverse * vec4(d.x, d.y, 1, 1);
+    vec4 direction = cam.viewInverse * vec4(normalize(target.xyz), 0);
+
+    traceRayEXT(topLevelAS, gl_RayFlagsOpaqueEXT, 0xff,
+                0, 0, 0,
+                origin.xyz, 0.001, direction.xyz, 10000.0, 0);
+
+    imageStore(image, ivec2(gl_LaunchIDEXT.xy), vec4(hitValue, 0.0));
+}
+```
+
+### Miss shader
+
+The miss shader runs when a ray does not intersect any geometry. It writes a background color to the payload.
+
+```glsl
+// shaders/ray_tracing_basic/glsl/miss.rmiss
+#version 460
+#extension GL_EXT_ray_tracing : enable
+
+layout(location = 0) rayPayloadInEXT vec3 hitValue;
+
+void main()
+{
+    hitValue = vec3(0.0, 0.0, 0.2);
+}
+```
+
+### Closest-hit shader
+
+The closest-hit shader runs when a ray hits a triangle. It converts barycentric coordinates from the built-in `attribs` to a color.
+
+```glsl
+// shaders/ray_tracing_basic/glsl/closesthit.rchit
+#version 460
+#extension GL_EXT_ray_tracing : enable
+
+layout(location = 0) rayPayloadInEXT vec3 hitValue;
+hitAttributeEXT vec3 attribs;
+
+void main()
+{
+    const vec3 barycentricCoords = vec3(1.0f - attribs.x - attribs.y, attribs.x, attribs.y);
+    hitValue = barycentricCoords;
+}
+```
+
+  </Tab>
+  <Tab title="ray_tracing_extended">
+
+The `ray_tracing_extended` sample renders the Sponza scene with ray-traced ambient occlusion and shadows. It demonstrates three categories of geometry and how to choose acceleration structure build flags accordingly.
+
+### Static, moving, and deforming geometry
+
+```cpp
+// From ray_tracing_extended README — acceleration structure flags
+// Static geometry: build once, traverse many times
+VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR
+
+// Dynamic geometry updated every frame: prioritize rebuild speed
+VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR
+```
+
+### Per-instance custom data
+
+Each TLAS instance carries a `customIndex` that the closest-hit shader reads via `gl_InstanceCustomIndexEXT` to look up per-object buffers:
+
+```cpp
+// From ray_tracing_extended README — SceneInstanceData struct
+struct SceneInstanceData
+{
+    uint32_t vertex_index;
+    uint32_t indices_index;
+    uint32_t image_index;
+    uint32_t object_type;
+};
+```
+
+The vertex stride is set on the geometry so the acceleration structure correctly interprets custom vertex layouts:
+
+```cpp
+// From ray_tracing_extended README
+acceleration_structure_geometry.geometry.triangles.vertexData   = vertex_data_device_address;
+acceleration_structure_geometry.geometry.triangles.maxVertex    = model_buffer.num_vertices;
+acceleration_structure_geometry.geometry.triangles.vertexStride = sizeof(NewVertex);
+acceleration_structure_geometry.geometry.triangles.indexType    = VK_INDEX_TYPE_UINT32;
+acceleration_structure_geometry.geometry.triangles.indexData    = index_data_device_address;
+```
+
+### Ray-traced shadows
+
+Shadows are evaluated by tracing a secondary ray from the hit point toward the light. Using `gl_RayFlagsTerminateOnFirstHitEXT` avoids executing the closest-hit shader and terminates as soon as any occluder is found:
+
+```glsl
+// Pseudocode from ray_tracing_extended README
+uint flags = gl_RayFlagsTerminateOnFirstHitEXT
+           | gl_RayFlagsOpaqueEXT
+           | gl_RayFlagsSkipClosestHitShaderEXT;
+```
+
+  </Tab>
+  <Tab title="ray_tracing_reflection">
+
+The `ray_tracing_reflection` sample shows how to implement reflections and shadow rays without using pipeline ray recursion, which would be slow on most hardware. Instead, the reflection loop runs in the ray generation shader and stores the next ray's origin and direction in the payload.
+
+### Reflection payload
+
+```glsl
+// From ray_tracing_reflection README — hitPayload struct (GLSL)
+struct hitPayload
+{
+    vec3 radiance;
+    vec3 attenuation;
+    int  done;
+    vec3 rayOrigin;
+    vec3 rayDir;
+};
+```
+
+The `attenuation` is multiplied by the surface shininess at each bounce. The ray generation shader loops up to 64 times or until `done` is set by the miss shader.
+
+### Buffer references for geometry access
+
+Per-object geometry is accessed through `VK_KHR_buffer_device_address` buffer references rather than descriptor arrays. In the shader, `gl_InstanceCustomIndexEXT` selects the correct object buffer:
+
+```glsl
+// From ray_tracing_reflection README — buffer reference declarations (GLSL)
+layout(buffer_reference, scalar) buffer Vertices    { Vertex v[]; };
+layout(buffer_reference, scalar) buffer Indices     { uvec3 i[]; };
+layout(buffer_reference, scalar) buffer Materials   { WaveFrontMaterial m[]; };
+layout(buffer_reference, scalar) buffer MatIndices  { int i[]; };
+
+layout(set = 0, binding = 3) buffer _scene_desc { ObjBuffers i[]; } scene_desc;
+
+// In the closest-hit shader:
+ObjBuffers objResource = scene_desc.i[gl_InstanceCustomIndexEXT];
+Vertices   vertices    = Vertices(objResource.vertices);
+Indices    indices     = Indices(objResource.indices);
+```
+
+### Shadow miss shader
+
+A second miss shader (index 1) handles the shadow ray. The closest-hit shader assumes occlusion and the shadow miss shader clears the flag when no geometry is hit:
+
+```glsl
+// Shadow ray flags — skip closest-hit, terminate on first hit
+uint flags = gl_RayFlagsTerminateOnFirstHitEXT
+           | gl_RayFlagsOpaqueEXT
+           | gl_RayFlagsSkipClosestHitShaderEXT;
+```
+
+  </Tab>
+  <Tab title="ray_queries">
+
+The `ray_queries` sample renders the Sponza scene using a standard rasterization pipeline. Dynamic shadows are added by tracing rays from the fragment shader using `VK_KHR_ray_query`. This approach avoids the ray tracing pipeline entirely — the acceleration structure is traversed inline inside a fragment shader.
+
+### Required extensions
+
+```cpp
+// VK_KHR_ray_query enables rayQueryEXT in any shader stage
+// VK_KHR_acceleration_structure provides BLAS and TLAS
+add_device_extension(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+add_device_extension(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+```
+
+### Inline ray query in a fragment shader
+
+```glsl
+// Fragment shader pseudocode for inline shadow test
+#extension GL_EXT_ray_query : enable
+
+layout(set = 0, binding = 0) uniform accelerationStructureEXT topLevelAS;
+
+void main()
+{
+    rayQueryEXT rayQuery;
+    rayQueryInitializeEXT(rayQuery, topLevelAS,
+                          gl_RayFlagsTerminateOnFirstHitEXT,
+                          0xFF,
+                          worldPos,   // origin
+                          0.001,      // tMin
+                          lightDir,   // direction
+                          1000.0);    // tMax
+
+    rayQueryProceedEXT(rayQuery);
+
+    bool inShadow = (rayQueryGetIntersectionTypeEXT(rayQuery, true)
+                     != gl_RayQueryCommittedIntersectionNoneEXT);
+
+    fragColor = inShadow ? fragColor * 0.2 : fragColor;
+}
+```
+
+<Note>
+`VK_KHR_ray_query` does not require a ray tracing pipeline. You can use it alongside any existing rasterization or compute pipeline, making it the lower-overhead option for effects like contact shadows or ambient occlusion.
+</Note>
+
+  </Tab>
+</Tabs>
+
+## Setup sequence
+
+<Steps>
+  <Step title="Enable extensions and features">
+    Add all required device extensions in the constructor. In `request_gpu_features`, request `rayTracingPipeline`, `accelerationStructure`, and `bufferDeviceAddress` features via the `VkPhysicalDevice*Features` structs.
+  </Step>
+  <Step title="Build the BLAS">
+    Upload vertex and index data to buffers with `VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR`. Fill `VkAccelerationStructureGeometryKHR`, query sizes with `vkGetAccelerationStructureBuildSizesKHR`, allocate the acceleration structure buffer, and call `vkCmdBuildAccelerationStructuresKHR`.
+  </Step>
+  <Step title="Build the TLAS">
+    Populate a `VkAccelerationStructureInstanceKHR` for each BLAS instance, referencing the BLAS device address and setting a transform matrix and `instanceCustomIndex`. Upload the instance buffer and build the TLAS.
+  </Step>
+  <Step title="Create the shader binding table">
+    Call `vkGetRayTracingShaderGroupHandlesKHR` to retrieve all group handles. Copy them into separate buffers (one per group type) aligned to `shaderGroupHandleAlignment`. Record `VkStridedDeviceAddressRegionKHR` entries for raygen, miss, and hit.
+  </Step>
+  <Step title="Create a storage image">
+    Allocate a `VK_FORMAT_B8G8R8A8_UNORM` image with `VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT`. Transition it to `VK_IMAGE_LAYOUT_GENERAL` before use.
+  </Step>
+  <Step title="Dispatch rays and copy to swapchain">
+    Bind the ray tracing pipeline and descriptor set. Call `vkCmdTraceRaysKHR` with the width and height of the swapchain. After tracing, transition the storage image and swapchain image layouts, then blit.
+  </Step>
+</Steps>

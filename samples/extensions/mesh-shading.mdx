@@ -1,0 +1,193 @@
+---
+title: "Mesh Shader: EXT_mesh_shader for GPU-Driven Rendering"
+description: "How the VK_EXT_mesh_shader extension replaces vertex and geometry shaders with mesh and task shaders for GPU-driven, meshlet-based geometry processing."
+keywords: ["Vulkan", "mesh shader", "VK_EXT_mesh_shader", "task shader", "meshlet", "GPU-driven rendering", "culling"]
+---
+
+Mesh shaders replace the fixed-function vertex input assembly stage with a programmable compute-like stage. Instead of the CPU feeding an index buffer through a vertex shader, the GPU dispatches work groups called meshlets. Each meshlet outputs a small set of vertices and primitives directly, giving the GPU full control over what geometry reaches the rasterizer. A preceding task shader (also called an amplification shader) can cull entire meshlets before the mesh stage runs, enabling efficient per-meshlet frustum and occlusion culling without any draw call overhead.
+
+`VK_EXT_mesh_shader` is the cross-vendor successor to the vendor-specific `VK_NV_mesh_shader`. The pipeline consists of an optional task stage, a mesh stage, and then the standard fragment stage — the vertex input and input assembly state structs are set to `nullptr` in `VkGraphicsPipelineCreateInfo`.
+
+## Required extension
+
+```cpp
+// From mesh_shading.cpp
+add_device_extension(VK_EXT_MESH_SHADER_EXTENSION_NAME);
+add_device_extension(VK_KHR_SPIRV_1_4_EXTENSION_NAME);
+add_device_extension(VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME);
+```
+
+The `meshShader` feature must be requested explicitly:
+
+```cpp
+// From mesh_shading.cpp — request_gpu_features()
+REQUEST_REQUIRED_FEATURE(gpu, VkPhysicalDeviceMeshShaderFeaturesEXT, meshShader);
+```
+
+## Samples
+
+<Tabs>
+  <Tab title="mesh_shading">
+
+The `mesh_shading` sample renders a triangle using the smallest possible mesh shader pipeline. There is no vertex shader and no vertex input state. The mesh shader generates all three vertex positions and emits one triangle primitive.
+
+### Pipeline creation
+
+Setting `pVertexInputState` and `pInputAssemblyState` to `nullptr` tells the driver there is no vertex input. The shader stages reference only the mesh and fragment stages.
+
+```cpp
+// From mesh_shading.cpp — prepare_pipelines()
+std::array<VkPipelineShaderStageCreateInfo, 2> shader_stages{};
+shader_stages[0] = load_shader("mesh_shading", "ms.mesh.spv", VK_SHADER_STAGE_MESH_BIT_EXT);
+shader_stages[1] = load_shader("mesh_shading", "ps.frag.spv", VK_SHADER_STAGE_FRAGMENT_BIT);
+
+VkGraphicsPipelineCreateInfo pipeline_create_info =
+    vkb::initializers::pipeline_create_info(pipeline_layout, render_pass, 0);
+
+pipeline_create_info.pVertexInputState   = nullptr;  // no vertex input
+pipeline_create_info.pInputAssemblyState = nullptr;  // no input assembly
+pipeline_create_info.pRasterizationState = &rasterization_state;
+pipeline_create_info.pColorBlendState    = &blend;
+pipeline_create_info.pMultisampleState   = &multisample_state;
+pipeline_create_info.pViewportState      = &viewport_state;
+pipeline_create_info.pDepthStencilState  = &depth_stencil_state;
+pipeline_create_info.pDynamicState       = &dynamic_state;
+pipeline_create_info.stageCount          = static_cast<uint32_t>(shader_stages.size());
+pipeline_create_info.pStages             = shader_stages.data();
+
+VK_CHECK(vkCreateGraphicsPipelines(device, pipeline_cache, 1, &pipeline_create_info, nullptr, &pipeline));
+```
+
+### Dispatching mesh work groups
+
+Instead of `vkCmdDraw`, mesh shader pipelines use `vkCmdDrawMeshTasksEXT`. The three parameters specify the work group count in X, Y, and Z.
+
+```cpp
+// From mesh_shading.cpp — build_command_buffers()
+uint32_t num_workgroups_x = 1;
+uint32_t num_workgroups_y = 1;
+uint32_t num_workgroups_z = 1;
+vkCmdDrawMeshTasksEXT(cmd, num_workgroups_x, num_workgroups_y, num_workgroups_z);
+```
+
+### Mesh shader
+
+The mesh shader declares its output layout with `layout(triangles, max_vertices = N, max_primitives = N)`. It calls `SetMeshOutputsEXT` to set the actual vertex and primitive counts, writes positions into `gl_MeshVerticesEXT`, and writes triangle indices into `gl_PrimitiveTriangleIndicesEXT`.
+
+```glsl
+// shaders/mesh_shading/glsl/ms.mesh
+#version 450
+#extension GL_EXT_mesh_shader : require
+
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+layout(triangles, max_vertices = 3, max_primitives = 1) out;
+
+void main()
+{
+    uint vertexCount   = 3;
+    uint triangleCount = 1;
+    SetMeshOutputsEXT(vertexCount, triangleCount);
+
+    gl_MeshVerticesEXT[0].gl_Position = vec4( 0.5, -0.5, 0, 1);
+    gl_MeshVerticesEXT[1].gl_Position = vec4( 0.5,  0.5, 0, 1);
+    gl_MeshVerticesEXT[2].gl_Position = vec4(-0.5,  0.5, 0, 1);
+
+    gl_PrimitiveTriangleIndicesEXT[0] = uvec3(0, 1, 2);
+}
+```
+
+  </Tab>
+  <Tab title="mesh_shader_culling">
+
+The `mesh_shader_culling` sample adds a task shader that performs per-meshlet culling before any mesh shader work group is launched. The task shader tests each meshlet's bounding volume and calls `EmitMeshTasksEXT` only for meshlets that pass the frustum test.
+
+### Task shader overview
+
+The task shader runs as a compute-like stage before the mesh stage. It receives the same dispatch from `vkCmdDrawMeshTasksEXT` and decides how many mesh work groups to spawn downstream.
+
+```glsl
+// Task shader pseudocode for meshlet culling
+#version 450
+#extension GL_EXT_mesh_shader : require
+
+layout(local_size_x = TASK_GROUP_SIZE) in;
+
+taskPayloadSharedEXT MeshTaskPayload payload;
+
+void main()
+{
+    uint meshletIndex = gl_GlobalInvocationID.x;
+
+    bool visible = testFrustum(meshletBounds[meshletIndex]);
+
+    // Accumulate visible meshlets and emit one mesh work group per visible meshlet
+    if (visible)
+    {
+        uint slot = atomicAdd(payload.meshletCount, 1u);
+        payload.meshletIndices[slot] = meshletIndex;
+    }
+
+    barrier();
+
+    if (gl_LocalInvocationID.x == 0)
+    {
+        EmitMeshTasksEXT(payload.meshletCount, 1, 1);
+    }
+}
+```
+
+### Mesh shader reading task payload
+
+The mesh shader receives the payload written by the task shader and processes only the meshlets that survived culling:
+
+```glsl
+// Mesh shader reading from task payload
+#extension GL_EXT_mesh_shader : require
+
+taskPayloadSharedEXT MeshTaskPayload payload;
+
+void main()
+{
+    uint meshletIndex = payload.meshletIndices[gl_WorkGroupID.x];
+    // Load vertices and primitives for this meshlet...
+}
+```
+
+  </Tab>
+  <Tab title="gshader_to_mshader">
+
+The `gshader_to_mshader` sample demonstrates how to replace a geometry shader with a mesh shader. It loads a model from a file and visualizes surface normals — a task commonly implemented with geometry shaders that benefit from the lower overhead of the mesh shader approach.
+
+Geometry shaders are invoked once per primitive but cannot easily work in parallel across a meshlet. The mesh shader equivalent dispatches a work group per meshlet and processes multiple primitives in parallel, typically yielding better occupancy on modern hardware.
+
+### Key differences
+
+| Geometry shader pipeline | Mesh shader pipeline |
+|--------------------------|----------------------|
+| `VK_SHADER_STAGE_GEOMETRY_BIT` in pipeline | `VK_SHADER_STAGE_MESH_BIT_EXT` in pipeline |
+| Draws via `vkCmdDraw` with vertex buffers | Draws via `vkCmdDrawMeshTasksEXT` |
+| Primitive count fixed by draw call | Primitive count set by `SetMeshOutputsEXT` |
+| Vertex input state required | `pVertexInputState = nullptr` |
+| No per-meshlet culling | Optional task shader for per-meshlet culling |
+
+The mesh shader for normal visualization reads vertex data from a storage buffer bound to a descriptor set, generates an additional line primitive per triangle to represent the normal direction, and writes both the original triangle and the normal line to `gl_PrimitiveTriangleIndicesEXT` and `gl_PrimitiveLinesIndicesNV` respectively (using the appropriate EXT equivalent).
+
+  </Tab>
+</Tabs>
+
+## Setup sequence
+
+<Steps>
+  <Step title="Enable the extension and feature">
+    Add `VK_EXT_MESH_SHADER_EXTENSION_NAME` to device extensions. Request `VkPhysicalDeviceMeshShaderFeaturesEXT.meshShader` (and `taskShader` if using a task stage) in `request_gpu_features`.
+  </Step>
+  <Step title="Load mesh and task shader modules">
+    Compile `.mesh` and `.task` GLSL files with `GL_EXT_mesh_shader` enabled. Load the SPIR-V with `VK_SHADER_STAGE_MESH_BIT_EXT` and `VK_SHADER_STAGE_TASK_BIT_EXT`.
+  </Step>
+  <Step title="Create the pipeline with null vertex input">
+    Set `pVertexInputState = nullptr` and `pInputAssemblyState = nullptr` in `VkGraphicsPipelineCreateInfo`. The rest of the pipeline state (rasterization, blend, viewport, depth) is unchanged.
+  </Step>
+  <Step title="Dispatch with vkCmdDrawMeshTasksEXT">
+    Replace `vkCmdDraw` / `vkCmdDrawIndexed` calls with `vkCmdDrawMeshTasksEXT(cmd, groupCountX, groupCountY, groupCountZ)`. The work group counts determine how many mesh (or task) invocations are launched.
+  </Step>
+</Steps>

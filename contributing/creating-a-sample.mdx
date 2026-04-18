@@ -1,0 +1,119 @@
+---
+title: "Create a New Vulkan Sample"
+description: "Use the generate.py script to scaffold a new Vulkan sample with the correct file structure, CMakeLists.txt, and base class skeleton for VulkanSample or ApiVulkanSample."
+---
+
+The `generate.py` script automates the creation of new samples by producing a ready-to-build directory with a `CMakeLists.txt`, a header file, and a source file pre-populated with the appropriate base class. Choose between a high-level `VulkanSample` subclass or a lower-level `ApiVulkanSample` subclass depending on how much control you need over the Vulkan API.
+
+## Available categories
+
+Samples are organized into the following categories inside the `samples/` directory:
+
+| Category | Description |
+|---|---|
+| `api` | Demonstrates Vulkan API usage |
+| `extensions` | Demonstrates Vulkan extension usage |
+| `performance` | Demonstrates performance best practices |
+| `general` | General-purpose samples |
+| `tooling` | Tool and workflow samples |
+
+## Generate a sample
+
+<Steps>
+  <Step title="Run the generate script">
+    Choose the command that matches the base class your sample needs. All flags are optional, but setting `--name` is strongly advised.
+
+    If `--output-dir` is not provided, the sample is placed under `samples/<category>/` automatically.
+
+    <CodeGroup>
+
+    ```bash High-level sample (VulkanSample)
+    ./scripts/generate.py sample \
+      --name <SampleName> \
+      --category <category> \
+      --output-dir <output_dir>
+    ```
+
+    ```bash API sample (ApiVulkanSample)
+    ./scripts/generate.py sample_api \
+      --name <SampleName> \
+      --category <category> \
+      --output-dir <output_dir>
+    ```
+
+    </CodeGroup>
+  </Step>
+
+  <Step title="Review the generated files">
+    The script creates three files for your sample:
+
+    ```bash
+    samples/category/my_sample/CMakeLists.txt
+    samples/category/my_sample/sample_name.cpp
+    samples/category/my_sample/sample_name.h
+    ```
+
+    Both commands produce the same file layout. The only difference is the base class used in the generated header.
+  </Step>
+
+  <Step title="Implement your sample logic">
+    Open the generated `.h` and `.cpp` files and implement the methods required by the chosen base class.
+
+    <Tabs>
+      <Tab title="High-level sample">
+        The `sample` command generates a subclass of `VulkanSample`, which provides the framework's managed Vulkan context:
+
+        ```cpp
+        class SampleName : public VulkanSample {
+        // ...
+        };
+        ```
+
+        Typical methods to implement:
+
+        - `prepare()` — allocate resources and set up pipelines
+        - `update(float delta_time)` — per-frame logic
+        - `draw_gui()` — optional UI overlay
+      </Tab>
+      <Tab title="API sample">
+        The `sample_api` command generates a subclass of `ApiVulkanSample`, which gives more direct access to the Vulkan API while still using framework helpers:
+
+        ```cpp
+        class SampleName : public ApiVulkanSample {
+        // ...
+        };
+        ```
+
+        Typical methods to implement:
+
+        - `prepare()` — set up Vulkan objects directly
+        - `build_command_buffers()` — record command buffers each frame
+        - `draw()` — submit work to the queue
+      </Tab>
+    </Tabs>
+  </Step>
+
+  <Step title="Add a README and tutorial">
+    Every sample must include a `README.adoc` file in its folder. For new samples, also add a tutorial file at the root of the sample folder that walks users through the implementation and includes a best-practice summary where applicable. Store any tutorial images in an `images/` sub-folder.
+  </Step>
+
+  <Step title="Register the sample">
+    Add a summary paragraph to the README of the category folder your sample belongs to (for example, `samples/api/README.adoc`). Then add a link to the Antora navigation file so the sample appears on the Vulkan documentation site.
+  </Step>
+
+  <Step title="Place shaders and assets">
+    - Save shaders to `/shaders/<sample_name>/` — a sub-folder that matches the sample's folder name under `samples/`.
+    - Save assets to the [vulkan-samples-assets](https://github.com/KhronosGroup/Vulkan-Samples-Assets) repository; they are pulled in as a Git sub-module under `/assets/`.
+  </Step>
+</Steps>
+
+## Framework guidelines
+
+<Note>
+  Make use of the available framework wherever possible. If a capability you need is not already part of the framework, extend it rather than introduce new wrapper code. Alternatively, you may use raw Vulkan API calls directly.
+</Note>
+
+- Single source file samples with minimal build complexity are preferred to make porting easier.
+- Compile with the highest warning level and warnings-as-errors (`-Wall -Wextra -Werror` or `/Wall /WX`).
+- A sample may not depend on a separately installed third-party library. Any third-party dependency must be available under a compatible open-source license (MIT or Apache 2.0) and included as a sub-module under `/third_party/`.
+- If the sample only runs on specific hardware, add a `TAG` with the vendor name in `CMakeLists.txt` and note the restriction in the sample's documentation.

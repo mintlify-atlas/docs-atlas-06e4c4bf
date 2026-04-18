@@ -1,0 +1,104 @@
+---
+title: "Descriptor Management: Efficient Vulkan Descriptor Sets"
+description: "Strategies for managing Vulkan descriptor pools and sets to minimize CPU overhead, including descriptor caching and single large VkBuffer approaches."
+keywords: ["vulkan", "descriptor sets", "descriptor pool", "vkupdatedescriptorsets", "descriptor caching", "buffer management", "mobile performance", "cpu overhead"]
+---
+
+An application using Vulkan must implement a system to manage descriptor pools and sets. Descriptors are how the GPU locates the resources — textures, buffers, samplers — that each draw call needs. The most straightforward approach is to reset the descriptor pool at the start of every frame and reallocate fresh descriptor sets, but this can impose severe CPU overhead, particularly on mobile platforms where `vkUpdateDescriptorSets` can take longer than the draw calls it supports.
+
+The `descriptor_management` sample makes this concrete by running a draw-call-intensive scene and exposing two independent toggles: descriptor set caching and single large `VkBuffer` allocation. You can enable each independently or together and observe the frame-time impact in the live profiler.
+
+## The problem
+
+When rendering dynamic objects, each object typically needs per-object data (such as an MVP matrix) pushed to the GPU via a `VkBuffer` bound through a descriptor set. Materials additionally need their own descriptor sets pointing to the textures they use.
+
+The naive approach creates one `VkBuffer` per object, one descriptor set per object, resets the pool each frame with `vkResetDescriptorPool`, and calls `vkAllocateDescriptorSets` and `vkUpdateDescriptorSets` for every object on every frame.
+
+On a 2019 high-end mobile device running a draw-call-intensive scene, this approach produced a frame time of approximately **44 ms (23 FPS)**.
+
+<AccordionGroup>
+  <Accordion title="Strategy 1: Descriptor set caching">
+    Instead of resetting the pool and reallocating every frame, the application retains `VkDescriptorSet` handles in a cache keyed on the descriptor set contents (the images and buffers it references). On the next frame, if the same combination is requested, the existing handle is returned without any allocation or update call.
+
+    ```cpp
+    // Descriptor caching radio button state in the sample
+    RadioButtonGroup descriptor_caching{
+        "Descriptor set caching",
+        {"Disabled", "Enabled"},
+        0};
+    ```
+
+    The effect on the same CPU-bound scene: frame time dropped from **44 ms to 27 ms** — a **38% reduction** — with no GPU-side changes. Streamline traces confirm the GPU was previously idling between frames while the CPU was saturated; after enabling caching, the CPU completes each frame faster and the GPU idles less.
+
+    **Removing stale cache entries** requires care. Calling `vkFreeDescriptorSets` demands the pool was created with `VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT`. Mobile implementations may use a simpler, faster allocator when that flag is absent. Prefer updating (recycling) no-longer-needed descriptor sets instead of freeing them:
+
+    ```cpp
+    // Avoid this flag unless you need to free individual descriptor sets.
+    // Its absence allows the implementation to use a simpler block allocator.
+    // VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT
+    ```
+
+    The subpasses sample uses descriptor set recycling — tracking a list of freed handles and reusing them on new allocation requests — to avoid the flag entirely.
+  </Accordion>
+  <Accordion title="Strategy 2: Single large VkBuffer with dynamic offsets">
+    A complementary approach inverts the buffer allocation model. Instead of one `VkBuffer` per object (which requires one descriptor set per object), use one large `VkBuffer` per frame that holds all per-object data packed sequentially.
+
+    Each object writes its data into this buffer and receives a dynamic offset. At `vkCmdBindDescriptorSets` time, all objects can share the same descriptor set, with only the dynamic offset differing:
+
+    ```cpp
+    RadioButtonGroup buffer_allocation{
+        "Single large VkBuffer",
+        {"Disabled", "Enabled"},
+        0};
+    ```
+
+    ```cpp
+    // At bind time, each object supplies its own dynamic offset into
+    // the shared per-frame VkBuffer.
+    vkCmdBindDescriptorSets(
+        command_buffer,
+        VK_PIPELINE_BIND_POINT_GRAPHICS,
+        pipeline_layout,
+        0, 1, &shared_descriptor_set,
+        1, &per_object_dynamic_offset);
+    ```
+
+    Benefits:
+    - Fewer descriptor sets to allocate, update, and cache
+    - Contiguous memory layout for per-object data, improving cache locality
+    - Less pressure on the descriptor pool
+
+    The single-buffer approach produced a frame-time improvement similar to descriptor set caching on the sample scene.
+  </Accordion>
+  <Accordion title="Combining both strategies">
+    For the specific draw-call-intensive scene in the sample, stacking both strategies did not produce additional improvement over either alone, because the bottleneck was already eliminated. In more complex scenes the two approaches are complementary:
+
+    - **Descriptor caching** is necessary when many descriptor sets reference textures or other non-buffer resources that cannot be consolidated into a single buffer.
+    - **Buffer management** reduces the total number of descriptor sets so that the cache stays smaller and cache-miss cost is lower.
+
+    The combination is well-established in shipping Vulkan engines. The GDC 2019 talk "Bringing Fortnite to Mobile with Vulkan and OpenGL ES" documents a similar descriptor set cache implementation.
+  </Accordion>
+</AccordionGroup>
+
+## Best practices summary
+
+**Do:**
+
+- Cache descriptor set handles keyed on their contents and reuse them across frames when the contents have not changed.
+- Update already-allocated descriptor sets that are no longer referenced, rather than resetting the pool and reallocating.
+- Use a single (or few) large `VkBuffer` per frame with dynamic offsets to reduce the total number of descriptor sets required.
+
+**Don't:**
+
+- Allocate descriptor sets from pools on performance-critical code paths.
+- Call `vkAllocateDescriptorSets`, `vkFreeDescriptorSets`, or `vkUpdateDescriptorSets` every frame unless it is necessary.
+- Set `VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT` if you do not need to free individual descriptor sets — it may prevent the implementation from using a simpler, faster allocator.
+
+**Impact:**
+
+In the worst case — calling `vkUpdateDescriptorSets` for every draw call — the time spent updating descriptors can exceed the time spent on the draw calls themselves. This manifests as a CPU-bound frame where the GPU idles between frames despite having work queued.
+
+**Debugging:**
+
+- Profile `vkUpdateDescriptorSets` with a CPU profiler; if it appears at a significant fraction of frame time, descriptor caching is likely beneficial.
+- Watch for contention on `vkAllocateDescriptorSets`; this will almost certainly be a performance problem if it occurs per draw call.

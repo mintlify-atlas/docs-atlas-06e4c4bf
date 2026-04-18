@@ -1,0 +1,125 @@
+---
+title: "Build Vulkan Samples for Android"
+description: "Build and deploy Vulkan Samples on Android using Gradle, Android Studio, and adb. Covers NDK setup, APK installation, and syncing assets to the device."
+keywords: ["vulkan", "build", "android", "gradle", "android studio", "ndk", "adb", "apk"]
+---
+
+Android builds use Gradle with the Android NDK and CMake. The build system generates a Gradle project from the repository's CMake configuration, which you then compile into an APK. Android Studio (Ladybug 2024.2.1 or later) is recommended and provides an integrated workflow for building, running, and tracing the application.
+
+## Dependencies
+
+Set the following environment variables before building:
+
+| Variable | Value |
+|---|---|
+| `JAVA_HOME` | Path to JDK 8 or later |
+| `ANDROID_HOME` | Path to Android SDK |
+| `ANDROID_NDK_HOME` | Path to Android NDK r23 or later |
+
+Additional requirements:
+
+- CMake v3.16+
+- Android NDK r23+
+- Android Studio Ladybug 2024.2.1+ (recommended)
+
+Android Studio uses the following tools to build the samples:
+
+- Android Gradle Plugin
+- CMake Plugin (installs and uses Ninja)
+- NDK
+
+The configured versions for these tools are found in [`bldsys/cmake/template/gradle/build.gradle.in`](https://github.com/KhronosGroup/Vulkan-Samples/blob/main/bldsys/cmake/template/gradle/build.gradle.in) and [`bldsys/cmake/template/gradle/app.build.gradle.in`](https://github.com/KhronosGroup/Vulkan-Samples/blob/main/bldsys/cmake/template/gradle/app.build.gradle.in).
+
+## Build steps
+
+<Steps>
+  <Step title="Generate the Gradle project">
+    Run the generator script from the root of the repository:
+
+    ```bash
+    ./scripts/generate.py android
+    ```
+
+    This creates the Gradle project at `build/android_gradle`.
+  </Step>
+
+  <Step title="Install SDK dependencies">
+    The Android Gradle Plugin may not auto-install required components. Check the configured versions in `build/android_gradle/app/build.gradle` and install them via `sdkmanager`. For example, to install NDK 25.1.8937393 and CMake 3.22.1:
+
+    ```bash
+    yes | ${your-sdk}/cmdline-tools/latest/bin/sdkmanager --licenses
+    ${your-sdk}/cmdline-tools/latest/bin/sdkmanager --install "ndk;25.1.8937393" --channel=3
+    ${your-sdk}/cmdline-tools/latest/bin/sdkmanager --install "cmake;3.22.1" --channel=3
+    ```
+
+    Alternatively, install them using Android Studio's SDK Manager.
+  </Step>
+
+  <Step title="Build the APK">
+    Navigate into the generated Gradle project directory and run the build. Prefer a release build for better runtime performance.
+
+    For a release build:
+
+    ```bash
+    cd build/android_gradle
+    gradle assembleRelease
+    ```
+
+    For a debug build:
+
+    ```bash
+    cd build/android_gradle
+    gradle assembleDebug
+    ```
+  </Step>
+
+  <Step title="Install the APK on a device">
+    Connect a device with USB debugging enabled and install the APK using `adb`:
+
+    For a release build:
+
+    ```bash
+    adb install app/build/outputs/apk/release/vulkan_samples-release.apk
+    ```
+
+    For a debug build:
+
+    ```bash
+    adb install app/build/outputs/apk/debug/vulkan_samples-debug.apk
+    ```
+  </Step>
+
+  <Step title="Sync assets to the device">
+    Most samples require 3D model assets. Gradle will sync assets automatically when building via Android Studio, but you can also push them manually:
+
+    ```bash
+    adb push --sync assets /sdcard/Android/data/com.khronos.vulkan_samples/files/
+    adb push --sync shaders /sdcard/Android/data/com.khronos.vulkan_samples/files/
+    ```
+  </Step>
+</Steps>
+
+## Enabling performance data
+
+Some devices disable hardware performance counters by default. To display performance data in the samples, enable profiling via `adb`:
+
+```bash
+adb shell setprop security.perf_harden 0
+```
+
+Performance data is captured using [HWCPipe](https://github.com/ARM-software/HWCPipe).
+
+## Build with Android Studio
+
+Open `build/android_gradle/build.gradle` in Android Studio. If you have previously accepted SDK licenses, Android Studio will automatically install the required CMake and NDK versions at startup. Otherwise, install them manually via **SDK Manager > SDK Tools**.
+
+Default install locations are:
+
+- NDK: `$SDK_ROOT/ndk/$ndkVersion`
+- CMake: `$SDK_ROOT/cmake/$cmake-version`
+
+If you set `ANDROID_NDK_HOME` and related environment variables, Android Studio will use those locations instead of the defaults.
+
+<Note>
+  Tracy profiling (`VKB_PROFILING`) is not currently supported on Android builds.
+</Note>

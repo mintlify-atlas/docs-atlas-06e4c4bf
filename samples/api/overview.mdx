@@ -1,0 +1,53 @@
+---
+title: "API Samples: Core Vulkan Feature Demonstrations"
+description: "Hands-on API samples for beginners learning Vulkan feature by feature, written with minimal abstraction so each concept stands on its own."
+keywords: ["vulkan", "api samples", "vulkan-hpp", "compute", "instancing", "texture", "hello triangle"]
+---
+
+The API samples collection demonstrates individual Vulkan features at the raw API level. Each sample minimizes framework usage and third-party helpers so that the Vulkan calls themselves remain readable and teachable. Rather than building a full engine, every sample focuses on one topic: how to create a swapchain, how to load a texture, how to dispatch a compute shader. If you are new to Vulkan, working through these samples in order gives you a solid mental model of the API before moving on to the performance and extension samples.
+
+<Note>
+  Start with **Hello Triangle** before any other sample. It walks through the complete Vulkan initialization sequence — instance, physical device, logical device, swapchain, render pass, pipeline, command buffers, and synchronization — with detailed inline comments. Every concept it introduces appears in every other sample.
+</Note>
+
+## Featured samples
+
+<CardGroup cols={2}>
+  <Card title="Hello Triangle" icon="triangle-right" href="/samples/api/hello-triangle">
+    A self-contained sample that renders a colored triangle using unextended Vulkan 1.1. Covers the full initialization sequence from instance creation through frame presentation.
+  </Card>
+  <Card title="Compute N-Body" icon="atom" href="/samples/api/compute-nbody">
+    Simulates a particle system on the GPU using two compute shader passes and shared compute memory. Demonstrates compute queues, storage buffers, and graphics/compute synchronization.
+  </Card>
+  <Card title="Texture Loading" icon="image" href="/samples/api/texture-loading">
+    Loads a KTX texture from disk, uploads it through a staging buffer, performs image layout transitions, creates a sampler, and binds the result as a descriptor.
+  </Card>
+  <Card title="Instancing" icon="copy" href="/samples/api/instancing">
+    Renders thousands of rock meshes orbiting a planet in a single indexed draw call by supplying per-instance data through a second vertex buffer bound at `VK_VERTEX_INPUT_RATE_INSTANCE`.
+  </Card>
+</CardGroup>
+
+## All API samples
+
+| Sample | Description |
+|--------|-------------|
+| Hello Triangle | Full Vulkan initialization with Vulkan 1.1, renders a single triangle. |
+| Hello Triangle 1.3 | Same triangle using Vulkan 1.3 dynamic rendering, Synchronization2, and extended dynamic state. |
+| Compute N-Body | Two-pass N-body particle simulation with shared compute shader memory. |
+| Dynamic Uniform Buffers | Multiple objects rendered from a single UBO using dynamic offsets. |
+| High Dynamic Range (HDR) | HDR rendering pipeline using 16/32-bit floating-point precision. |
+| Instancing | Per-instance vertex attributes for rendering many meshes in one draw call. |
+| Separate Image Sampler | Decouples image and sampler objects so one image can be sampled in multiple ways without recreating descriptors. |
+| Terrain Tessellation | Tessellation shader with dynamic level-of-detail and frustum culling. |
+| Texture Loading | Staging-buffer texture upload with mip levels and sampler creation. |
+| Texture Mip-Map Generation | Runtime mip-chain generation for a texture loaded from file. |
+| Timestamp Queries | GPU timestamp queries for profiling workloads. |
+| Swapchain Recreation | Best-practice swapchain recreation on resize and present-mode change. |
+| OIT Linked Lists | Order-independent transparency using per-pixel ordered linked lists. |
+| OIT Depth Peeling | Order-independent transparency via depth peeling. |
+
+## C API and Vulkan-Hpp variants
+
+Every sample in the table above is written against the C Vulkan API (`vk*` functions, `Vk*` types). Each has a corresponding **`hpp_`** variant that is a direct transcription to the C++ bindings provided by [Vulkan-Hpp](https://github.com/KhronosGroup/Vulkan-Hpp). The `hpp_` variants expose the same concepts but with RAII handles, method syntax, and exceptions in place of manual cleanup and `VK_CHECK` macros. Comparing the two versions side-by-side is a useful exercise when learning either binding style.
+
+Examples of `hpp_` variants: `hpp_hello_triangle`, `hpp_compute_nbody`, `hpp_instancing`, `hpp_texture_loading`, `hpp_terrain_tessellation`, and more.

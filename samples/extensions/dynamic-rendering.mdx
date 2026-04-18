@@ -1,0 +1,192 @@
+---
+title: "Dynamic Rendering: Skip Render Pass Objects in Vulkan"
+description: "How VK_KHR_dynamic_rendering eliminates render pass objects and framebuffers, and how local reads replace multi-subpass render passes in Vulkan."
+keywords: ["Vulkan", "dynamic rendering", "VK_KHR_dynamic_rendering", "VK_KHR_dynamic_rendering_local_read", "render pass", "framebuffer", "vkCmdBeginRendering"]
+---
+
+Traditional Vulkan rendering requires two opaque objects — `VkRenderPass` and `VkFramebuffer` — to be created ahead of time and referenced when recording command buffers. These objects encode attachment formats, load/store operations, and subpass dependencies in a way that is difficult to change at runtime and adds API overhead for render pipelines that do not need subpass merging. `VK_KHR_dynamic_rendering` removes this requirement: rendering begins with `vkCmdBeginRenderingKHR`, which takes a stack-allocated `VkRenderingInfoKHR` describing attachments inline. No render pass object is created.
+
+<Note>
+Dynamic rendering was promoted to core Vulkan 1.3. When targeting Vulkan 1.3 or later, `vkCmdBeginRendering` and `vkCmdEndRendering` are available without enabling any extension. On Vulkan 1.2 devices, enable `VK_KHR_dynamic_rendering` and use the `KHR`-suffixed function names.
+</Note>
+
+## Required extensions
+
+| Extension | Purpose |
+|-----------|---------|
+| `VK_KHR_dynamic_rendering` | Core dynamic rendering — eliminates `VkRenderPass` and `VkFramebuffer` |
+| `VK_KHR_dynamic_rendering_local_read` | Adds input attachment reads within a dynamic rendering scope, replacing multi-subpass render passes |
+| `VK_EXT_rasterization_order_attachment_access` | Guarantees fragment ordering for framebuffer-fetch style blending with dynamic rendering local read |
+
+## Samples
+
+<Tabs>
+  <Tab title="dynamic_rendering">
+
+The `dynamic_rendering` sample renders a scene with a skybox and a model. It maintains two code paths — one using `VkRenderPass` and one using `VK_KHR_dynamic_rendering` — to illustrate the differences side by side.
+
+### Enabling the extension
+
+```cpp
+// From dynamic_rendering.cpp
+add_device_extension(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+```
+
+If `VK_NO_PROTOTYPES` is set, load the function pointers explicitly after device creation:
+
+```cpp
+// From dynamic_rendering README — function pointer loading
+VkInstance instance = get_device().get_gpu().get_instance().get_handle();
+
+vkCmdBeginRenderingKHR = (PFN_vkCmdBeginRenderingKHR)
+    vkGetInstanceProcAddr(instance, "vkCmdBeginRenderingKHR");
+vkCmdEndRenderingKHR   = (PFN_vkCmdEndRenderingKHR)
+    vkGetInstanceProcAddr(instance, "vkCmdEndRenderingKHR");
+
+if (!vkCmdBeginRenderingKHR || !vkCmdEndRenderingKHR)
+{
+    throw std::runtime_error(
+        "Unable to dynamically load vkCmdBeginRenderingKHR and vkCmdEndRenderingKHR");
+}
+```
+
+### Before: render pass approach
+
+```cpp
+// From dynamic_rendering README — traditional render pass recording
+VkRenderPassBeginInfo render_pass_begin_info    = vkb::initializers::render_pass_begin_info();
+render_pass_begin_info.renderPass               = render_pass;
+render_pass_begin_info.framebuffer              = framebuffers[i];
+render_pass_begin_info.renderArea.extent.width  = width;
+render_pass_begin_info.renderArea.extent.height = height;
+render_pass_begin_info.clearValueCount          = 3;
+render_pass_begin_info.pClearValues             = clear_values.data();
+
+vkCmdBeginRenderPass(draw_cmd_buffer, &render_pass_begin_info, VK_SUBPASS_CONTENTS_INLINE);
+draw_scene();
+vkCmdEndRenderPass(draw_cmd_buffer);
+```
+
+### After: dynamic rendering
+
+```cpp
+// From dynamic_rendering README — dynamic rendering recording
+VkRenderingAttachmentInfoKHR color_attachment_info = vkb::initializers::rendering_attachment_info();
+color_attachment_info.imageView   = swapchain_buffers[i].view;
+// ... set loadOp, storeOp, clearValue
+
+VkRenderingAttachmentInfoKHR depth_attachment_info = vkb::initializers::rendering_attachment_info();
+depth_attachment_info.imageView = depth_stencil.view;
+// ... set loadOp, storeOp
+
+auto render_area = VkRect2D{VkOffset2D{}, VkExtent2D{width, height}};
+auto render_info = vkb::initializers::rendering_info(render_area, 1, &color_attachment_info);
+render_info.layerCount         = 1;
+render_info.pDepthAttachment   = &depth_attachment_info;
+render_info.pStencilAttachment = &depth_attachment_info;
+
+vkCmdBeginRenderingKHR(draw_cmd_buffer, &render_info);
+draw_scene();
+vkCmdEndRenderingKHR(draw_cmd_buffer);
+```
+
+### Pipeline creation with dynamic rendering
+
+The `VkGraphicsPipelineCreateInfo` no longer references a `VkRenderPass`. Instead, a `VkPipelineRenderingCreateInfoKHR` is chained through `pNext` with attachment format information only (no image pointers are needed at pipeline creation time):
+
+```cpp
+// From dynamic_rendering README — pipeline creation
+VkPipelineRenderingCreateInfoKHR pipeline_create{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR};
+pipeline_create.pNext                   = VK_NULL_HANDLE;
+pipeline_create.colorAttachmentCount    = 1;
+pipeline_create.pColorAttachmentFormats = &color_rendering_format;
+pipeline_create.depthAttachmentFormat   = depth_format;
+pipeline_create.stencilAttachmentFormat = depth_format;
+
+VkGraphicsPipelineCreateInfo graphics_create{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+graphics_create.pNext      = &pipeline_create;  // chain in the dynamic rendering info
+graphics_create.renderPass = VK_NULL_HANDLE;    // no render pass object
+```
+
+### Comparison
+
+| Vulkan 1.0 render pass | Dynamic rendering |
+|------------------------|------------------|
+| `vkCmdBeginRenderPass` with `VkRenderPassBeginInfo` | `vkCmdBeginRenderingKHR` with `VkRenderingInfoKHR` |
+| Attachments via `VkFramebuffer` (heap-allocated, opaque) | Attachments via `VkRenderingAttachmentInfoKHR` (stack-allocated) |
+| `VkGraphicsPipelineCreateInfo.renderPass` must be non-null | `renderPass = VK_NULL_HANDLE`; formats from `VkPipelineRenderingCreateInfoKHR` |
+
+  </Tab>
+  <Tab title="dynamic_rendering_local_read">
+
+The `dynamic_rendering_local_read` sample uses `VK_KHR_dynamic_rendering_local_read` to replicate multi-subpass render passes with dynamic rendering. A local read allows a fragment shader to read from a color or depth attachment that was written in the same rendering scope within the same pixel, replicating subpass input attachment semantics.
+
+### Local read setup
+
+A pipeline that reads from a local attachment declares the read through a `VkRenderingInputAttachmentIndexInfoKHR` chained into `VkGraphicsPipelineCreateInfo`. The attachment index maps the descriptor binding to the color attachment slot in the current `VkRenderingInfoKHR`:
+
+```cpp
+// Local read pipeline pNext chain
+VkRenderingInputAttachmentIndexInfoKHR local_read_info{
+    VK_STRUCTURE_TYPE_RENDERING_INPUT_ATTACHMENT_INDEX_INFO_KHR};
+local_read_info.colorAttachmentCount    = 1;
+local_read_info.pColorAttachmentInputIndices = &input_attachment_index;
+
+graphics_create.pNext = &local_read_info;
+```
+
+### Recording a multi-pass effect
+
+The rendering scope begins once. The first draw writes to color attachment 0. A pipeline barrier using `VK_DEPENDENCY_BY_REGION_BIT` separates the two passes within the same `vkCmdBeginRenderingKHR` / `vkCmdEndRenderingKHR` pair. The second draw reads the result through the local read binding.
+
+<Note>
+Local reads require that the input attachment's image layout is `VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR` when used as both a color attachment (write) and an input attachment (read) in the same rendering scope.
+</Note>
+
+  </Tab>
+  <Tab title="rasterization_order_attachment_access">
+
+The `rasterization_order_attachment_access` sample combines `VK_EXT_rasterization_order_attachment_access` with dynamic rendering local read to implement framebuffer-fetch blending with guaranteed fragment ordering. This technique is used in order-dependent transparency and deferred shading on tile-based GPUs.
+
+### Extensions required
+
+```cpp
+// Three extensions work together in this sample
+add_device_extension(VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME);
+add_device_extension(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+add_device_extension(VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
+```
+
+### ROAA pipeline flag
+
+Rasterization order attachment access is opted into per-pipeline by setting flags on the color blend state:
+
+```cpp
+VkPipelineColorBlendStateCreateInfo blend_state{};
+blend_state.flags = VK_PIPELINE_COLOR_BLEND_STATE_CREATE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_BIT_EXT;
+```
+
+The sample provides a runtime toggle that switches between the single-draw ROAA path and a fallback multi-draw path with explicit pipeline barriers, making it easy to compare both approaches.
+
+  </Tab>
+</Tabs>
+
+## Setup sequence
+
+<Steps>
+  <Step title="Enable the extension">
+    Add `VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME` to device extensions. Request the `dynamicRendering` feature via `VkPhysicalDeviceDynamicRenderingFeaturesKHR`.
+  </Step>
+  <Step title="Remove render pass and framebuffer creation">
+    Delete `vkCreateRenderPass` and `vkCreateFramebuffer` calls. The swapchain image views are now referenced directly at command buffer record time.
+  </Step>
+  <Step title="Update pipeline creation">
+    Set `VkGraphicsPipelineCreateInfo.renderPass = VK_NULL_HANDLE`. Chain a `VkPipelineRenderingCreateInfoKHR` through `pNext` containing the attachment count and formats.
+  </Step>
+  <Step title="Replace BeginRenderPass in command buffers">
+    Construct `VkRenderingAttachmentInfoKHR` for each color, depth, and stencil attachment on the stack. Fill `VkRenderingInfoKHR` and call `vkCmdBeginRenderingKHR`. End rendering with `vkCmdEndRenderingKHR`.
+  </Step>
+  <Step title="Handle image layout transitions manually">
+    Dynamic rendering does not insert automatic layout transitions. Use pipeline barriers or `VkImageMemoryBarrier2` to transition attachments to `VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL`, `VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL`, or `VK_IMAGE_LAYOUT_PRESENT_SRC_KHR` as needed.
+  </Step>
+</Steps>

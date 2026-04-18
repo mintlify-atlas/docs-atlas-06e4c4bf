@@ -1,0 +1,126 @@
+---
+title: "Pipeline Cache: Reduce Vulkan Pipeline Creation Cost"
+description: "How VkPipelineCache reduces pipeline creation time by reusing compiled shader state across application runs, preventing frame-rate stutters at runtime."
+keywords: ["vulkan", "pipeline cache", "vkpipelinecache", "shader compilation", "pipeline creation", "performance", "stutter", "warmup"]
+---
+
+Creating a Vulkan graphics or compute pipeline requires the driver to compile `VkShaderModule` objects into GPU-specific machine code. On a cold start — or whenever new pipelines are created at draw time — this compilation can cost tens of milliseconds per pipeline and cause visible frame-rate stutters. `VkPipelineCache` lets you capture the compiled binary representation of a pipeline after the first run and feed it back to the driver on subsequent runs, so the compilation cost is paid once rather than on every launch.
+
+## Vulkan pipeline objects
+
+A graphics pipeline in Vulkan requires all of the following objects before it can be created:
+
+- `VkShaderModule` — vertex and fragment stages
+- `VkRenderPass` and subpass index
+- `VkPipelineLayout` — push constants and descriptor set layouts
+- Pipeline state objects — vertex input, input assembly, rasterizer, depth-stencil, color blend
+
+A compute pipeline requires a compute `VkShaderModule` and a `VkPipelineLayout`. All of this state must be fully specified upfront, which is why pipeline creation is expensive and why caching the result matters.
+
+## Pipeline cache workflow
+
+<Steps>
+  <Step title="Load cached data from disk">
+    At application startup, attempt to read the binary cache file saved by the previous run. If no file exists, start with an empty cache.
+
+    ```cpp
+    std::vector<uint8_t> pipeline_data;
+
+    try
+    {
+        pipeline_data = vkb::fs::read_temp("pipeline_cache.data");
+    }
+    catch (std::runtime_error &ex)
+    {
+        LOGW("No pipeline cache found. {}", ex.what());
+    }
+    ```
+  </Step>
+  <Step title="Create the VkPipelineCache">
+    Populate `VkPipelineCacheCreateInfo` with any previously saved data and call `vkCreatePipelineCache`. When `initialDataSize` is zero the cache starts empty; the driver will populate it as pipelines are created.
+
+    ```cpp
+    VkPipelineCacheCreateInfo create_info{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    create_info.initialDataSize = pipeline_data.size();
+    create_info.pInitialData    = pipeline_data.data();
+
+    VK_CHECK(vkCreatePipelineCache(get_device().get_handle(), &create_info, nullptr, &pipeline_cache));
+    ```
+  </Step>
+  <Step title="Pass the cache to pipeline creation">
+    Supply the `VkPipelineCache` handle to `vkCreateGraphicsPipelines` or `vkCreateComputePipelines`. The driver looks up the compiled binary in the cache before recompiling.
+
+    ```cpp
+    // Associate the pipeline cache with the resource cache so all
+    // pipeline creation calls benefit from it automatically.
+    resource_cache.set_pipeline_cache(pipeline_cache);
+
+    // Warm up pipelines from the previous run's serialized resource cache
+    resource_cache.warmup(data_cache);
+    ```
+  </Step>
+  <Step title="Save the cache to disk on shutdown">
+    Before the application exits, call `vkGetPipelineCacheData` twice — first to query the size, then to retrieve the data — and write the result to disk.
+
+    ```cpp
+    /* Get size of pipeline cache */
+    size_t   size{};
+    VkResult result = vkGetPipelineCacheData(get_device().get_handle(), pipeline_cache, &size, nullptr);
+    if (result == VK_SUCCESS && size > 0)
+    {
+        /* Get data of pipeline cache */
+        std::vector<uint8_t> data(size);
+        result = vkGetPipelineCacheData(get_device().get_handle(), pipeline_cache, &size, data.data());
+        if (result == VK_SUCCESS && size > 0)
+        {
+            if (size < data.size())
+            {
+                data.resize(size);
+            }
+            /* Write pipeline cache data to a file in binary format */
+            vkb::fs::write_temp(data, "pipeline_cache.data");
+        }
+    }
+
+    vkDestroyPipelineCache(get_device().get_handle(), pipeline_cache, nullptr);
+    ```
+  </Step>
+</Steps>
+
+## Measured impact
+
+The sample renders the Sponza scene on a Mali G76 GPU and allows you to destroy and re-create the two active pipelines on demand. The measured frame times for the pipeline rebuild frame are:
+
+- **Pipeline cache enabled:** 24.4 ms to rebuild both pipelines
+- **Pipeline cache disabled:** 50.4 ms to rebuild both pipelines — more than double
+
+In a real application with tens or hundreds of pipelines, the difference is proportionally larger. Creating pipelines without a cache at draw time can produce multi-second stalls on first use.
+
+## Resource cache warmup
+
+Beyond `VkPipelineCache`, it is possible to record all Vulkan objects needed for pipeline creation during a run and serialize them to disk. On the next launch, this data is deserialized to warm up the internal resource cache before the first frame renders.
+
+```cpp
+// Serialize the resource cache (shader modules, render passes,
+// pipeline layouts, etc.) for the next application run.
+vkb::fs::write_temp(get_device().get_resource_cache().serialize(), "cache.data");
+```
+
+This ensures that the first frames of subsequent runs have minimal CPU overhead because all the necessary Vulkan objects are pre-computed and the pipeline cache already contains the compiled binary state.
+
+## Best practices summary
+
+**Do:**
+
+- Create known pipelines early in application execution, using data recorded from previous runs.
+- Always pass a `VkPipelineCache` handle to `vkCreateGraphicsPipelines` and `vkCreateComputePipelines`.
+- Save the pipeline cache data to disk on application exit and reload it on the next launch.
+
+**Don't:**
+
+- Create pipelines at draw time without a pipeline cache — this causes frame-rate stutters each time a new pipeline is encountered.
+- Pass `VK_NULL_HANDLE` as the pipeline cache unless you have confirmed the cache data is not available.
+
+**Impact:**
+
+Without a pipeline cache the driver must perform full shader compilation for every pipeline it encounters. This includes parsing SPIR-V, running optimization passes, and generating GPU machine code — an operation that can take 25–50 ms or more per pipeline on mobile hardware.

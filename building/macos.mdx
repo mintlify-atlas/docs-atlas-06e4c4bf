@@ -1,0 +1,92 @@
+---
+title: "Build Vulkan Samples on macOS"
+description: "Build Vulkan Samples on macOS with CMake and Xcode via the LunarG Vulkan SDK and MoltenVK. Supports both Apple Silicon (arm64) and Intel (x86_64) architectures."
+keywords: ["vulkan", "build", "macos", "cmake", "xcode", "moltenvk", "metal", "apple silicon", "arm64"]
+---
+
+macOS does not have a native Vulkan implementation. The Vulkan SDK for macOS uses [MoltenVK](https://github.com/KhronosGroup/MoltenVK) to translate Vulkan calls to Apple's Metal API. You must install the Vulkan SDK before building. Builds support both Apple Silicon (arm64) and Intel (x86_64) architectures.
+
+## Dependencies
+
+- CMake v3.12+ (Apple Silicon requires at least 3.19.2)
+- Xcode v12 or later (required for Apple Silicon)
+- Xcode Command Line Tools
+- [Vulkan SDK for macOS](https://sdk.lunarg.com/sdk/download/latest/mac/vulkan_sdk.dmg) — install with default options
+
+Install the Xcode Command Line Tools if you haven't already:
+
+```bash
+xcode-select --install
+```
+
+## Set environment variables
+
+After installing the Vulkan SDK, source the environment setup script to configure library and layer paths:
+
+```bash
+source /PATH/TO/VULKAN/SDK/setup-env.sh
+```
+
+Replace `/PATH/TO/VULKAN/SDK` with the actual installation directory (for example, `~/VulkanSDK/1.x.y.z/macOS`).
+
+## Build steps
+
+<Steps>
+  <Step title="Generate the Xcode project">
+    Run the following command from the root of the repository to generate an Xcode project:
+
+    ```bash
+    cmake -G Xcode -Bbuild/mac-xcode -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_SYSROOT=macosx -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3
+    ```
+
+    This creates the project at `build/mac-xcode/vulkan_samples.xcodeproj`.
+  </Step>
+
+  <Step title="Build the project">
+    Open `build/mac-xcode/vulkan_samples.xcodeproj` in Xcode and build with **Command+B**.
+
+    Alternatively, generate a non-Xcode build directory and build from the command line:
+
+    ```bash
+    cmake -Bbuild/mac -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_SYSROOT=macosx -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3
+    cmake --build build/mac --config Release --target vulkan_samples -j$(sysctl -n hw.ncpu)
+    ```
+  </Step>
+
+  <Step title="Run a sample">
+    Run the compiled binary to verify the build succeeded. The output path includes the architecture (`arm64` for Apple Silicon, `x86_64` for Intel):
+
+    ```bash
+    ./build/mac/app/bin/Release/<arm64|x86_64>/vulkan_samples --help
+    ```
+
+    Replace `--help` with `sample <sample_name>` to run a specific sample.
+  </Step>
+</Steps>
+
+<Note>
+  Vulkan on macOS runs on top of [MoltenVK](https://github.com/KhronosGroup/MoltenVK), which translates Vulkan API calls to Metal. Some Vulkan extensions may not be available or may behave differently compared to native Vulkan implementations on other platforms.
+</Note>
+
+## Running from Xcode
+
+To run a sample from within Xcode:
+
+1. Open the generated project in Xcode.
+2. Select **Product > Scheme > Edit Scheme**.
+3. Under **Run > Arguments**, set the arguments to `--help` or `sample <sample_name>`.
+4. Click the **Play** button to build and run.
+
+The default scheme is configured to run `hello_triangle`. Edit the scheme arguments to run a different sample.
+
+## CMake options
+
+You can customize the build by passing additional `-D` flags to the CMake configure command. Common options include:
+
+| Option | Default | Description |
+|---|---|---|
+| `VKB_BUILD_SAMPLES` | `ON` | Build all samples |
+| `VKB_BUILD_TESTS` | `OFF` | Build tests |
+| `VKB_VALIDATION_LAYERS` | `OFF` | Enable Vulkan validation layers |
+| `VKB_WARNINGS_AS_ERRORS` | `ON` | Treat compiler warnings as errors |
+| `VKB_PROFILING` | `OFF` | Enable Tracy profiler integration |

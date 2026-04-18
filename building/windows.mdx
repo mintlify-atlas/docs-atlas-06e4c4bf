@@ -1,0 +1,73 @@
+---
+title: "Build Vulkan Samples on Windows"
+description: "Build Vulkan Samples on Windows with CMake and Visual Studio 2017 or later. Covers solution generation, command-line builds, and Developer Mode requirements."
+keywords: ["vulkan", "build", "windows", "cmake", "visual studio", "compilation"]
+---
+
+Windows builds use CMake to generate a Visual Studio solution. You need CMake 3.12 or later, Python 3, and Visual Studio 2017 or above. Most samples also require 3D model assets from the `Vulkan-Samples-Assets` submodule — make sure you cloned the repository with `--recurse-submodules`.
+
+## Dependencies
+
+- CMake v3.12+
+- Python 3
+- Visual Studio 2017 or above
+
+### Clang Format
+
+It is recommended to use `clang-format-15`, which is compatible with the `.clang-format` styles used in this repository and in CI. A compatible version ships with Visual Studio 2022. You can also download it from the [LLVM downloads page](http://releases.llvm.org/download.html).
+
+## Build steps
+
+<Steps>
+  <Step title="Generate the Visual Studio solution">
+    Run the following command from the root of the repository. This targets Visual Studio 2022 (version 17). For other Visual Studio versions, refer to the [CMake Generators documentation](https://cmake.org/cmake/help/latest/manual/cmake-generators.7.html#id15).
+
+    ```bash
+    cmake -G "Visual Studio 17 2022" -A x64 -S . -Bbuild/windows
+    ```
+
+    This creates the solution files inside `build/windows`.
+  </Step>
+
+  <Step title="Build the project">
+    Open `build/windows/vulkan_samples.sln` (or `vulkan_samples.slnx`) in Visual Studio and build with **Ctrl+Shift+B**.
+
+    Alternatively, build from the command line:
+
+    ```bash
+    cmake --build build/windows --config Release --target vulkan_samples
+    ```
+  </Step>
+
+  <Step title="Run a sample">
+    Run the compiled binary and specify a sample by name:
+
+    ```bash
+    build\windows\app\bin\Release\AMD64\vulkan_samples.exe sample <sample_name>
+    ```
+
+    To see all available options, pass `--help` instead of a sample name.
+  </Step>
+</Steps>
+
+<Note>
+  When running any sample, you must either enable [Developer Mode](https://docs.microsoft.com/en-us/windows/uwp/get-started/enable-your-device-for-development) in Windows settings or run Command Prompt / Visual Studio as administrator. Without one of these, the application may fail to launch.
+</Note>
+
+## CMake options
+
+You can customize the build by passing additional `-D` flags to the CMake configure command. Common options include:
+
+| Option | Default | Description |
+|---|---|---|
+| `VKB_BUILD_SAMPLES` | `ON` | Build all samples |
+| `VKB_BUILD_TESTS` | `OFF` | Build tests |
+| `VKB_VALIDATION_LAYERS` | `OFF` | Enable Vulkan validation layers |
+| `VKB_WARNINGS_AS_ERRORS` | `ON` | Treat compiler warnings as errors |
+| `VKB_PROFILING` | `OFF` | Enable Tracy profiler integration |
+
+For example, to enable validation layers:
+
+```bash
+cmake -G "Visual Studio 17 2022" -A x64 -S . -Bbuild/windows -DVKB_VALIDATION_LAYERS=ON
+```

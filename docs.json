@@ -1,122 +1,103 @@
 {
   "$schema": "https://mintlify.com/docs.json",
-  "theme": "mint",
-  "name": "Mint Starter Kit",
+  "name": "Vulkan Samples",
+  "theme": "aspen",
   "colors": {
-    "primary": "#16A34A",
-    "light": "#07C983",
-    "dark": "#15803D"
+    "primary": "#e26029",
+    "light": "#7c2c7b",
+    "dark": "#f69c24"
   },
-  "favicon": "/favicon.svg",
+  "favicon": "https://media.brand.dev/b9fa5994-5f03-4863-8f42-fd60e153df55.png",
+  "logo": {
+    "light": "https://media.brand.dev/cf01e223-6dcb-4966-874d-330b8d5a1042.svg",
+    "dark": "https://media.brand.dev/cf01e223-6dcb-4966-874d-330b8d5a1042.svg"
+  },
+  "navbar": {
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/KhronosGroup/Vulkan-Samples"
+    }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/KhronosGroup/Vulkan-Samples"
+    }
+  },
   "navigation": {
     "tabs": [
       {
-        "tab": "Guides",
+        "tab": "Documentation",
         "groups": [
           {
-            "group": "Getting started",
+            "group": "Get Started",
             "pages": [
-              "index",
-              "quickstart",
-              "development"
+              "introduction",
+              "vulkan-basics",
+              "building/overview"
             ]
           },
           {
-            "group": "Customization",
+            "group": "Building",
             "pages": [
-              "essentials/settings",
-              "essentials/navigation"
+              "building/windows",
+              "building/linux",
+              "building/android",
+              "building/macos"
             ]
           },
           {
-            "group": "Writing content",
+            "group": "Framework",
             "pages": [
-              "essentials/markdown",
-              "essentials/code",
-              "essentials/images",
-              "essentials/reusable-snippets"
+              "framework/overview",
+              "framework/base-classes",
+              "framework/assets-and-shaders",
+              "framework/platform-support"
             ]
           },
           {
-            "group": "AI tools",
+            "group": "Contributing",
             "pages": [
-              "ai-tools/cursor",
-              "ai-tools/claude-code",
-              "ai-tools/windsurf"
+              "contributing/creating-a-sample",
+              "contributing/guidelines"
             ]
           }
         ]
       },
       {
-        "tab": "API reference",
+        "tab": "Samples",
         "groups": [
           {
-            "group": "API documentation",
+            "group": "API Samples",
             "pages": [
-              "api-reference/introduction"
+              "samples/api/overview",
+              "samples/api/hello-triangle",
+              "samples/api/compute-nbody",
+              "samples/api/texture-loading",
+              "samples/api/instancing"
             ]
           },
           {
-            "group": "Endpoint examples",
+            "group": "Performance Samples",
             "pages": [
-              "api-reference/endpoint/get",
-              "api-reference/endpoint/create",
-              "api-reference/endpoint/delete",
-              "api-reference/endpoint/webhook"
+              "samples/performance/overview",
+              "samples/performance/render-passes",
+              "samples/performance/pipeline-cache",
+              "samples/performance/descriptor-management",
+              "samples/performance/texture-compression"
+            ]
+          },
+          {
+            "group": "Extension Samples",
+            "pages": [
+              "samples/extensions/overview",
+              "samples/extensions/ray-tracing",
+              "samples/extensions/mesh-shading",
+              "samples/extensions/dynamic-rendering",
+              "samples/extensions/synchronization"
             ]
           }
         ]
       }
-    ],
-    "global": {
-      "anchors": [
-        {
-          "anchor": "Documentation",
-          "href": "https://mintlify.com/docs",
-          "icon": "book-open-cover"
-        },
-        {
-          "anchor": "Blog",
-          "href": "https://mintlify.com/blog",
-          "icon": "newspaper"
-        }
-      ]
-    }
-  },
-  "logo": {
-    "light": "/logo/light.svg",
-    "dark": "/logo/dark.svg"
-  },
-  "navbar": {
-    "links": [
-      {
-        "label": "Support",
-        "href": "mailto:hi@mintlify.com"
-      }
-    ],
-    "primary": {
-      "type": "button",
-      "label": "Dashboard",
-      "href": "https://dashboard.mintlify.com"
-    }
-  },
-  "contextual": {
-    "options": [
-     "copy",
-     "view",
-     "chatgpt",
-     "claude",
-     "perplexity",
-     "mcp",
-     "cursor",
-     "vscode"
-   ]
-  },
-  "footer": {
-    "socials": {
-      "x": "https://x.com/mintlify",
-      "github": "https://github.com/mintlify",
-      "linkedin": "https://linkedin.com/company/mintlify"
-    }
+    ]
   }
 }

@@ -1,0 +1,184 @@
+---
+title: "VulkanSample and ApiVulkanSample: Choosing a Base Class"
+description: "Choose between VulkanSample and ApiVulkanSample base classes, and learn to enable extensions, set the Vulkan API version, and request GPU features."
+---
+
+Every sample in the repository derives from one of two base classes. `VulkanSample` abstracts away the majority of Vulkan API calls and is less verbose to write against; `ApiVulkanSample` provides less abstraction so you can work explicitly with raw Vulkan handles, mirroring the style of Sascha Willems' original samples. Both classes expose the same configuration hooks — extension registration, API version selection, and GPU feature requests — so the choice between them is purely about how much boilerplate you want the framework to manage.
+
+## High-level base class: `VulkanSample`
+
+`VulkanSample` (defined in `vulkan_sample.h`) manages the full lifecycle: instance, surface, physical device selection, logical device, swapchain, render context, scene graph, stats, and GUI. A sample only needs to implement `prepare()` to load assets and set up a render pipeline, then optionally override `draw_gui()` for custom UI.
+
+The class is a template parameterized on `vkb::BindingType`:
+
+```cpp
+template <vkb::BindingType bindingType>
+class VulkanSample : public vkb::Application
+```
+
+Two aliases cover the common cases:
+
+```cpp
+using VulkanSampleC   = VulkanSample<vkb::BindingType::C>;
+using VulkanSampleCpp = VulkanSample<vkb::BindingType::Cpp>;
+```
+
+Key virtual functions you can override:
+
+| Function | Purpose |
+|---|---|
+| `prepare(const ApplicationOptions &)` | One-time setup: load scene, create pipeline |
+| `draw_gui()` | Add Dear ImGui controls to the overlay |
+| `request_gpu_features(PhysicalDevice &)` | Enable feature flags before device creation |
+| `draw_renderpass(CommandBuffer &, RenderTarget &)` | Customise render pass execution |
+| `render(CommandBuffer &)` | Customise how the render pipeline is triggered |
+
+## API base class: `ApiVulkanSample`
+
+`ApiVulkanSample` (defined in `api_vulkan_sample.h`) derives from `VulkanSampleC` and exposes raw Vulkan handles — `VkQueue`, `VkRenderPass`, `VkCommandBuffer`, `VkFramebuffer`, `VkPipelineCache`, `VkDescriptorPool`, and synchronization primitives — as protected members. Samples using this base class manage their own command buffers and must implement two pure-virtual functions:
+
+```cpp
+virtual void render(float delta_time) = 0;
+virtual void build_command_buffers()  = 0;
+```
+
+## Vulkan-Hpp variants
+
+Both base classes have Vulkan-Hpp counterparts that let you write samples using the C++ Vulkan language bindings:
+
+- `HppVulkanSample` — `hpp_vulkan_sample.h` / `hpp_vulkan_sample.cpp`
+- `HppApiVulkanSample` — `hpp_api_vulkan_sample.h` / `hpp_api_vulkan_sample.cpp`
+
+The API surface is identical; the difference is that Vulkan-Hpp types (`vk::Device`, `vk::CommandBuffer`, etc.) replace the C handles everywhere.
+
+## Common configuration
+
+### Enabling extensions
+
+Instance and device extensions are registered in the sample constructor. The framework uses the [Volk](https://github.com/zeux/volk) meta-loader, so extension function pointers are loaded automatically — there is no need to call `vkGetDeviceProcAddr` manually.
+
+```cpp
+MySample::MySample()
+{
+    add_instance_extension(VK_SOME_INSTANCE_EXTENSION_NAME);
+    add_device_extension(VK_SOME_DEVICE_EXTENSION_NAME);
+}
+```
+
+`add_device_extension` has an optional `bool optional` second parameter. When `true`, the framework silently skips the extension if it is not present on the device.
+
+### Setting the Vulkan API version
+
+All samples default to Vulkan 1.1. Override `get_api_version()` by calling `set_api_version()` in the constructor to request a higher version:
+
+```cpp
+MySample::MySample()
+{
+    set_api_version(VK_API_VERSION_1_2);
+}
+```
+
+### Requesting GPU features
+
+Most extensions require enabling corresponding feature flags on the physical device. Override `request_gpu_features` to do this before the logical device is created:
+
+```cpp
+void MySample::request_gpu_features(vkb::PhysicalDevice &gpu)
+{
+    // Get a reference to the feature structure required for an extension
+    auto &requested_extension_feature = gpu
+    request_extension_features<VkPhysicalDeviceSomeExtensionFeaturesKHR>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SOME_EXTENSION_FEATURES_KHR);
+
+    // Enable a selected feature
+    requested_extension_feature.featureName = VK_TRUE;
+}
+```
+
+## Extending the GUI
+
+The framework embeds [Dear ImGui](https://github.com/ocornut/imgui). Both base classes expose a hook for adding custom controls, but the function signature differs.
+
+<Tabs>
+  <Tab title="High-Level Base Class">
+    Override `draw_gui()` and call ImGui functions directly:
+
+    ```cpp
+    void MySample::draw_gui()
+    {
+        if (ImGui::Checkbox("Enable Option", &option_enabled))
+        {
+            ...
+        }
+    }
+    ```
+  </Tab>
+  <Tab title="API Base Class">
+    Override `on_update_ui_overlay(vkb::Drawer &)` and use the `vkb::Drawer` wrapper:
+
+    ```cpp
+    void MyApiSample::on_update_ui_overlay(vkb::Drawer &drawer)
+    {
+         if (drawer.checkbox("Enable option", &option_enabled))
+        {
+            ...
+        }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+## Render pipeline setup (high-level class)
+
+With `VulkanSample`, the scene and render pipeline are set up inside `prepare()`:
+
+```cpp
+bool MySample::prepare(const vkb::ApplicationOptions &options)
+{
+    scene = load_scene("filename.gltf");
+}
+```
+
+Then attach shaders and wire up the render pipeline:
+
+```cpp
+vkb::ShaderSource vert_shader("vs.vert");
+vkb::ShaderSource frag_shader("fs.frag");
+auto              scene_subpass = std::make_unique<vkb::ForwardSubpass>(get_render_context(), std::move(vert_shader), std::move(frag_shader), *scene, *camera);
+
+auto render_pipeline = vkb::RenderPipeline();
+render_pipeline.add_subpass(std::move(scene_subpass));
+
+set_render_pipeline(std::move(render_pipeline));
+```
+
+## Command buffer management (API base class)
+
+With `ApiVulkanSample`, models are declared as members, loaded explicitly, and rendered manually in `build_command_buffers()`:
+
+```cpp
+// my_sample.h
+class MyApiSample : public ApiVulkanSample
+{
+    std::unique_ptr<vkb::sg::SubMesh> modelA;
+    std::unique_ptr<vkb::sg::SubMesh> modelB;
+    ...
+}
+
+// my_sample.cpp
+bool MyApiSample::prepare(const vkb::ApplicationOptions &options)
+{
+    modelA = load_model("filenameA.gltf");
+    modelB = load_model("filenameB.gltf");
+}
+
+void MyApiSample::build_command_buffers()
+{
+    vkBeginCommandBuffer(...);
+    ...
+    draw_model(modelA, draw_cmd_buffers[i]);
+    ...
+    draw_model(modelB, draw_cmd_buffers[i]);
+    ...
+    vkEndCommandBufer(...);
+}
+```

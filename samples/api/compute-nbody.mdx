@@ -1,0 +1,209 @@
+---
+title: "Compute N-Body: GPU Particle Simulation with Vulkan"
+description: "How to run a two-pass N-body particle simulation using compute shaders, shared memory, storage buffers, and a dedicated compute queue in Vulkan."
+keywords: ["vulkan", "compute shader", "n-body", "storage buffer", "ssbo", "compute queue", "particle simulation", "shared memory"]
+---
+
+The Compute N-Body sample demonstrates how to move work off the graphics pipeline and onto a dedicated compute queue. It simulates a particle system where every particle exerts gravitational attraction on every other particle — a classic N-body problem that maps naturally to parallel compute workloads. The simulation runs as two sequential compute shader passes every frame: one pass calculates the updated velocity for each particle, and a second pass integrates those velocities into new positions. The results are stored in a GPU-side storage buffer that the graphics pipeline consumes directly as a vertex buffer when rendering the particles.
+
+## What this sample covers
+
+- Acquiring a separate compute queue (which may belong to a different queue family than the graphics queue).
+- Creating a `VkCommandPool` and `VkCommandBuffer` for exclusive use by the compute queue.
+- Allocating and populating a shader storage buffer object (SSBO) via a staging buffer.
+- Using `vkCmdDispatch` to launch compute work groups.
+- Inserting `vkCmdPipelineBarrier` between compute passes to ensure the first pass finishes writing before the second pass reads.
+- Ownership transfer barriers when the graphics and compute queue families differ.
+- Using a `VkSemaphore` to coordinate execution order between the compute queue and the graphics queue each frame.
+
+## Key data structures
+
+The `ComputeNBody` class (defined in `compute_nbody.h`) separates graphics resources from compute resources into two nested structs. The compute side owns its own queue, command pool, fence, semaphore, and two separate compute pipelines:
+
+```cpp
+// Per-particle data stored in the SSBO
+struct Particle
+{
+    glm::vec4 pos;  // xyz = position, w = mass
+    glm::vec4 vel;  // xyz = velocity, w = gradient texture coordinate
+};
+
+// Compute-side resources
+struct /* compute */
+{
+    std::unique_ptr<vkb::core::BufferC> storage_buffer;    // SSBO holding all particles
+    std::unique_ptr<vkb::core::BufferC> uniform_buffer;    // Simulation parameters (delta_time, particle_count)
+    VkQueue             queue;                             // Dedicated compute queue
+    VkCommandPool       command_pool;
+    VkCommandBuffer     command_buffer;
+    VkFence             fence;                             // CPU/GPU sync for UBO updates
+    VkSemaphore         semaphore;                         // GPU/GPU sync with graphics queue
+    VkPipeline          pipeline_calculate;                // Pass 1: velocity update
+    VkPipeline          pipeline_integrate;                // Pass 2: Euler integration
+    uint32_t            queue_family_index;
+} compute;
+```
+
+The work group size and shared data size are set as compile-time constants and injected into the compute shaders via specialization constants:
+
+```cpp
+uint32_t work_group_size  = 128;
+uint32_t shared_data_size = 1024;
+```
+
+## Compute pipeline setup
+
+<Steps>
+  <Step title="Upload particle data to the SSBO">
+    Initial particle positions and velocities are generated on the CPU, then copied to a device-local SSBO through a staging buffer. The buffer is created with both `VK_BUFFER_USAGE_STORAGE_BUFFER_BIT` (so the compute shaders can read and write it) and `VK_BUFFER_USAGE_VERTEX_BUFFER_BIT` (so the graphics pipeline can read it directly as a particle position stream):
+
+    ```cpp
+    vkb::core::BufferC staging_buffer =
+        vkb::core::BufferC::create_staging_buffer(get_device(), particle_buffer);
+
+    compute.storage_buffer = std::make_unique<vkb::core::BufferC>(
+        get_device(),
+        storage_buffer_size,
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+            | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+            | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        VMA_MEMORY_USAGE_GPU_ONLY);
+
+    VkBufferCopy copy_region = {};
+    copy_region.size         = storage_buffer_size;
+    vkCmdCopyBuffer(copy_command,
+                    staging_buffer.get_handle(),
+                    compute.storage_buffer->get_handle(),
+                    1, &copy_region);
+    ```
+  </Step>
+
+  <Step title="Create two compute pipelines with specialization constants">
+    Two separate `VkPipeline` objects are created for the two passes. Simulation parameters (work group size, gravity constant, softening factor) are passed as specialization constants rather than uniform buffer values so the driver can optimize them as compile-time constants:
+
+    ```cpp
+    struct SpecializationData
+    {
+        uint32_t workgroup_size;
+        uint32_t shared_data_size;
+        float    gravity;
+        float    power;
+        float    soften;
+    } specialization_data;
+
+    specialization_data.workgroup_size   = work_group_size;   // 128
+    specialization_data.shared_data_size = shared_data_size;  // 1024
+    specialization_data.gravity          = 0.002f;
+    specialization_data.power            = 0.75f;
+    specialization_data.soften           = 0.05f;
+
+    // Pass 1 pipeline
+    compute_pipeline_create_info.stage = load_shader(
+        "compute_nbody", "particle_calculate.comp.spv", VK_SHADER_STAGE_COMPUTE_BIT);
+    compute_pipeline_create_info.stage.pSpecializationInfo = &specialization_info;
+    VK_CHECK(vkCreateComputePipelines(get_device().get_handle(), pipeline_cache, 1,
+                                      &compute_pipeline_create_info, nullptr,
+                                      &compute.pipeline_calculate));
+
+    // Pass 2 pipeline
+    compute_pipeline_create_info.stage = load_shader(
+        "compute_nbody", "particle_integrate.comp.spv", VK_SHADER_STAGE_COMPUTE_BIT);
+    VK_CHECK(vkCreateComputePipelines(get_device().get_handle(), pipeline_cache, 1,
+                                      &compute_pipeline_create_info, nullptr,
+                                      &compute.pipeline_integrate));
+    ```
+  </Step>
+
+  <Step title="Create the compute command pool and semaphore">
+    Because the compute queue may belong to a different queue family than the graphics queue, a dedicated command pool must be created for it. A semaphore is also created to signal to the graphics queue when the compute pass is complete:
+
+    ```cpp
+    VkCommandPoolCreateInfo command_pool_create_info = {};
+    command_pool_create_info.sType             = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    command_pool_create_info.queueFamilyIndex  =
+        vkb::get_queue_family_index(
+            get_device().get_gpu().get_queue_family_properties(),
+            VK_QUEUE_COMPUTE_BIT);
+    VK_CHECK(vkCreateCommandPool(get_device().get_handle(),
+                                 &command_pool_create_info, nullptr,
+                                 &compute.command_pool));
+
+    VkSemaphoreCreateInfo semaphore_create_info = vkb::initializers::semaphore_create_info();
+    VK_CHECK(vkCreateSemaphore(get_device().get_handle(), &semaphore_create_info,
+                               nullptr, &compute.semaphore));
+    ```
+  </Step>
+
+  <Step title="Record the two-pass compute command buffer">
+    The compute command buffer records both dispatch calls separated by a pipeline barrier. The barrier forces all shader writes from pass 1 to be visible as shader reads in pass 2 before pass 2 begins:
+
+    ```cpp
+    // Pass 1: calculate gravitational velocity
+    vkCmdBindPipeline(compute.command_buffer,
+                      VK_PIPELINE_BIND_POINT_COMPUTE, compute.pipeline_calculate);
+    vkCmdBindDescriptorSets(compute.command_buffer,
+                            VK_PIPELINE_BIND_POINT_COMPUTE, compute.pipeline_layout,
+                            0, 1, &compute.descriptor_set, 0, 0);
+    vkCmdDispatch(compute.command_buffer, num_particles / work_group_size, 1, 1);
+
+    // Barrier: wait for pass 1 writes before pass 2 reads
+    VkBufferMemoryBarrier memory_barrier = vkb::initializers::buffer_memory_barrier();
+    memory_barrier.buffer              = compute.storage_buffer->get_handle();
+    memory_barrier.size                = compute.storage_buffer->get_size();
+    memory_barrier.srcAccessMask       = VK_ACCESS_SHADER_WRITE_BIT;
+    memory_barrier.dstAccessMask       = VK_ACCESS_SHADER_READ_BIT;
+    memory_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    memory_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+
+    vkCmdPipelineBarrier(
+        compute.command_buffer,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        VK_FLAGS_NONE,
+        0, nullptr,
+        1, &memory_barrier,
+        0, nullptr);
+
+    // Pass 2: integrate new positions from updated velocities
+    vkCmdBindPipeline(compute.command_buffer,
+                      VK_PIPELINE_BIND_POINT_COMPUTE, compute.pipeline_integrate);
+    vkCmdDispatch(compute.command_buffer, num_particles / work_group_size, 1, 1);
+    ```
+  </Step>
+</Steps>
+
+## Cross-queue ownership transfers
+
+When the compute and graphics queues belong to different queue families, the storage buffer ownership must be explicitly transferred between them using release and acquire barriers. The graphics command buffer releases ownership to the compute queue after the draw call, and the compute command buffer acquires ownership before the first dispatch:
+
+```cpp
+// In the graphics command buffer — release to compute queue
+VkBufferMemoryBarrier buffer_barrier = {
+    VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+    nullptr,
+    VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT,
+    0,
+    graphics.queue_family_index,    // srcQueueFamilyIndex
+    compute.queue_family_index,     // dstQueueFamilyIndex
+    compute.storage_buffer->get_handle(),
+    0,
+    compute.storage_buffer->get_size()};
+
+vkCmdPipelineBarrier(
+    draw_cmd_buffers[i],
+    VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+    0, 0, nullptr, 1, &buffer_barrier, 0, nullptr);
+```
+
+If both queues share the same family index (common on desktop GPUs), these barriers become no-ops and can safely be omitted. The sample checks `graphics.queue_family_index != compute.queue_family_index` before inserting them.
+
+## Per-frame synchronization
+
+Each frame follows this order:
+
+1. Submit the compute command buffer to `compute.queue`; signal `compute.semaphore` when complete.
+2. Submit the graphics command buffer to `queue`; wait on `compute.semaphore` at `VK_PIPELINE_STAGE_VERTEX_INPUT_BIT` before the draw.
+3. Present the rendered frame.
+
+The `compute.fence` additionally ensures that the CPU does not update the compute uniform buffer (which carries `delta_time`) while the GPU is still reading it from the previous frame.

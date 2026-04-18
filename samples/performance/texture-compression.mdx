@@ -1,0 +1,168 @@
+---
+title: "Texture Compression: ASTC, BCn, and Basis Universal"
+description: "How GPU-native texture compression reduces memory bandwidth and improves performance in Vulkan, covering ASTC, BCn, KTX2, and Basis Universal transcoding."
+keywords: ["vulkan", "texture compression", "astc", "bcn", "basis universal", "ktx2", "uastc", "etc2", "vk_ext_image_compression_control", "bandwidth"]
+---
+
+Uncompressed textures consume GPU memory bandwidth on every cache miss. A 2048×2048 RGBA8 texture occupies 16 MiB; if it is sampled at a high rate, the cost of fetching it from VRAM is substantial. GPU-native compressed formats store texture data in a form that the hardware texture sampler can decode on the fly, reducing the memory footprint by 4× to 8× without requiring a decompression pass. The Vulkan Samples project contains two complementary samples — `texture_compression_comparison` and `texture_compression_basisu` — that demonstrate how to use these formats and measure their timing impact.
+
+## Compression format comparison
+
+Different GPU families support different native formats. Choosing the wrong format means falling back to uncompressed RGBA at runtime.
+
+| Format | Primary target | Vulkan feature flag | Compression ratio (vs RGBA8) | Notes |
+|--------|---------------|---------------------|------------------------------|-------|
+| ASTC (LDR) | Mobile (Arm Mali, Adreno) | `textureCompressionASTC_LDR` | 4×–8× (block size dependent) | Highly flexible block sizes from 4×4 to 12×12 |
+| ETC2 | Mobile (Android baseline) | `textureCompressionETC2` | ~4× | Guaranteed on all Vulkan Android devices |
+| BC1–BC7 | Desktop (NVIDIA, AMD, Intel) | `textureCompressionBC` | 4×–8× | BC7 preferred for high quality |
+| Uncompressed RGBA32 | All devices | always available | 1× | Fallback when no format is supported |
+
+<Tip>
+When targeting multiple platforms, use a supercompressed intermediate format such as Basis Universal stored in KTX2. The transmission format (ETC1S or UASTC) is transcoded at runtime to the GPU's best native format — ASTC on Mali, BC7 on desktop — from a single source asset.
+</Tip>
+
+## Texture compression comparison sample
+
+The `texture_compression_comparison` sample loads a set of textures and lets you switch between formats at runtime, recording compression time in milliseconds, total GPU memory bytes, and frame time for each format.
+
+```cpp
+struct TextureBenchmark
+{
+    TextureBenchmark &operator+=(const TextureBenchmark &other)
+    {
+        total_bytes      += other.total_bytes;
+        compress_time_ms += other.compress_time_ms;
+        frame_time_ms    += other.frame_time_ms;
+        return *this;
+    }
+    VkDeviceSize total_bytes      = 0;
+    float        compress_time_ms = 0.f;
+    float        frame_time_ms    = 0.f;
+};
+```
+
+Format support is queried at runtime from `VkPhysicalDeviceFeatures` before any format is offered as an option in the UI:
+
+```cpp
+struct CompressedTexture_t
+{
+    VkBool32 VkPhysicalDeviceFeatures::*feature_ptr{nullptr};
+    const char                         *extension_name   = "";
+    VkFormat                            format           = VK_FORMAT_MAX_ENUM;
+    ktx_transcode_fmt_e                 ktx_format       = KTX_TTF_NOSELECTION;
+    const char                         *format_name      = "";
+    const char                         *short_name       = "";
+    bool                                always_supported = false;
+};
+```
+
+## Basis Universal and KTX2
+
+[KTX](https://www.khronos.org/ktx/) is a GPU texture container format. KTX version 2.0 added support for Basis Universal supercompressed textures. Basis Universal implements two transmission formats:
+
+- **ETC1S** — high compression ratio, lower quality, fast transcoding
+- **UASTC** — near-lossless quality, moderate compression ratio, slower transcoding
+
+Both can be transcoded at runtime to a wide range of GPU-native formats (BCn, ASTC, ETC1, ETC2, RGBA). The `texture_compression_basisu` sample demonstrates this transcoding pipeline end-to-end.
+
+### Selecting a native target format
+
+Before transcoding, query `VkPhysicalDeviceFeatures` to determine which formats the device supports:
+
+```cpp
+void TextureCompressionBasisu::get_available_target_formats()
+{
+    available_target_formats.clear();
+
+    VkPhysicalDeviceFeatures device_features = get_device().get_gpu().get_features();
+
+    // Block compression (desktop GPUs)
+    if (device_features.textureCompressionBC)
+    {
+        // BC7 is the preferred block compression if available
+        if (format_supported(VK_FORMAT_BC7_SRGB_BLOCK))
+        {
+            available_target_formats.push_back(KTX_TTF_BC7_RGBA);
+        }
+    }
+
+    // Adaptive scalable texture compression (mobile)
+    if (device_features.textureCompressionASTC_LDR)
+    {
+        // ... push ASTC target formats
+    }
+
+    // Ericsson texture compression (Android baseline)
+    if (device_features.textureCompressionETC2)
+    {
+        // ... push ETC2 target formats
+    }
+
+    // Always add uncompressed RGBA as a fallback
+    available_target_formats.push_back(KTX_TTF_RGBA32);
+}
+```
+
+### Loading and transcoding a KTX2 file
+
+```cpp
+// Load the KTX 2.0 file into memory using ktxTexture2
+ktxTexture2 *ktx_texture;
+KTX_error_code result = ktxTexture_CreateFromNamedFile(
+    file_name.c_str(),
+    KTX_TEXTURE_CREATE_LOAD_IMAGE_DATA_BIT,
+    (ktxTexture **) &ktx_texture);
+if (result != KTX_SUCCESS)
+{
+    throw std::runtime_error("Could not load the requested image file.");
+}
+```
+
+Once loaded, check whether transcoding is needed and transcode to the selected native format:
+
+```cpp
+if (ktxTexture2_NeedsTranscoding(ktx_texture))
+{
+    result = ktxTexture2_TranscodeBasis(ktx_texture, target_format, 0);
+    if (result != KTX_SUCCESS)
+    {
+        throw std::runtime_error("Could not transcode to the selected target format.");
+    }
+}
+```
+
+### Uploading the transcoded texture
+
+After transcoding, `ktx_texture->vkFormat` contains the native Vulkan format. Upload proceeds like any other texture:
+
+```cpp
+VkFormat format = (VkFormat)ktx_texture->vkFormat;
+
+VkImageCreateInfo image_create_info = vkb::initializers::image_create_info();
+image_create_info.imageType     = VK_IMAGE_TYPE_2D;
+image_create_info.format        = format;
+image_create_info.mipLevels     = texture.mip_levels;
+image_create_info.arrayLayers   = 1;
+image_create_info.samples       = VK_SAMPLE_COUNT_1_BIT;
+image_create_info.tiling        = VK_IMAGE_TILING_OPTIMAL;
+image_create_info.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+image_create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+image_create_info.extent        = {texture.width, texture.height, 1};
+image_create_info.usage         = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+vkCreateImage(get_device().get_handle(), &image_create_info, nullptr, &texture.image);
+```
+
+## VK_EXT_image_compression_control
+
+The `image_compression_control` performance sample demonstrates `VK_EXT_image_compression_control` and `VK_EXT_image_compression_control_swapchain`. These extensions let the application select between different compression levels for individual images and the swapchain, and query the resulting impact on image size and bandwidth. Fixed-rate (visually lossless) compression sits between lossless and uncompressed and can further reduce bandwidth beyond what format-level compression alone provides.
+
+<Note>
+Transcoding speed is significantly lower in debug builds. Always measure Basis Universal transcoding performance in a release build. The list of available target formats varies by device; always query `VkPhysicalDeviceFeatures` at runtime rather than hardcoding a format.
+</Note>
+
+## Choosing between formats
+
+- **ASTC** — use on mobile when targeting Arm Mali, Qualcomm Adreno, and other ASTC-capable GPUs. Offers the most flexibility in block size and the best quality-to-size ratio on those devices.
+- **BCn (BC7)** — use on desktop (NVIDIA, AMD, Intel). BC7 is the highest-quality block-compressed format for color data.
+- **ETC2** — guaranteed on all Android Vulkan devices. Use as a fallback when ASTC is not available.
+- **Basis Universal / KTX2** — use when shipping a single asset that must work across mobile and desktop. Transcode to ASTC on mobile, BC7 on desktop, ETC2 as a fallback.

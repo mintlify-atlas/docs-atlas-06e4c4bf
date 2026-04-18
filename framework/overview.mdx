@@ -1,0 +1,52 @@
+---
+title: "Vulkan Samples Framework: Architecture Overview"
+description: "The Vulkan Samples framework wraps Vulkan boilerplate and provides base classes, asset loaders, a scene graph, GUI integration, and cross-platform support."
+---
+
+The Vulkan Samples framework is a shared foundation used by every sample in the repository. It wraps the most repetitive parts of Vulkan application setup — instance and device creation, swapchain management, render context lifecycle — and exposes a clean set of base classes, asset loaders, and subsystems that samples build on top of. The framework is intentionally readable: it is meant to serve as a guideline for writing production Vulkan applications, not just a test harness.
+
+<Note>
+Before implementing a common function from scratch, check whether the framework already provides it. The framework covers glTF model loading, KTX texture loading, GLSL/HLSL/Slang shader compilation, a Dear ImGui overlay, a scene graph, performance counters, and platform abstraction for Windows, Linux, macOS, Android, and iOS.
+</Note>
+
+## What the framework provides
+
+The framework is organized into several cooperating modules:
+
+| Module | Location | Purpose |
+|---|---|---|
+| Sample base classes | `vulkan_sample.h`, `api_vulkan_sample.h` | High-level and low-level entry points for writing samples |
+| Vulkan-Hpp variants | `hpp_vulkan_sample.h`, `hpp_api_vulkan_sample.h` | C++ binding alternatives to both base classes |
+| Core Vulkan wrappers | `core/` | RAII wrappers for `VkDevice`, `VkBuffer`, `VkImage`, pipelines, render passes, and more |
+| glTF loader | `gltf_loader.h`, `hpp_gltf_loader.h` | Loads glTF 2.0 scenes and meshes into the scene graph |
+| Platform abstraction | `platform/` | Window creation, input events, and platform entry points for all supported OSes |
+| GUI | `gui.h` | Dear ImGui integration with built-in stats overlay |
+| Stats | `stats/` | Frame-time, Vulkan query, and HWCPipe GPU performance counters |
+| Rendering | `rendering/` | `RenderContext`, `RenderFrame`, `RenderTarget`, `RenderPipeline`, `ShaderModule` |
+| Scene graph | `scene_graph/` | `Scene`, `Node`, `Mesh`, `Camera`, `Light`, `Script`, materials |
+
+## Key framework classes
+
+The inline Doxygen comment at the top of `vulkan_sample.h` documents the main classes that span the full lifecycle of a sample:
+
+- **`RenderContext`** — owns the swapchain and the per-frame `RenderFrame` objects.
+- **`RenderFrame`** — manages per-frame resources (command pools, semaphores, fences, a `BufferPool`).
+- **`RenderTarget`** — a set of `ImageView`s that a render pass writes into.
+- **`RenderPipeline`** — a sequence of `Subpass` objects; `Subpass::draw` is virtual and overridable.
+- **`ShaderModule`** — wraps a compiled SPIR-V shader and its reflection data.
+- **`ResourceCache`** — caches Vulkan objects (pipelines, descriptor set layouts, render passes) keyed by their creation parameters.
+- **`BufferPool`** — sub-allocates staging and uniform memory from larger blocks.
+
+## Explore the framework
+
+<CardGroup cols={2}>
+  <Card title="Base Classes" href="/framework/base-classes">
+    Learn when to use `VulkanSample` versus `ApiVulkanSample`, how to enable extensions, set the API version, and request GPU features.
+  </Card>
+  <Card title="Assets and Shaders" href="/framework/assets-and-shaders">
+    Load glTF models, KTX textures, and GLSL/HLSL/Slang shaders with the framework's built-in asset loaders and runtime SPIR-V compilation.
+  </Card>
+  <Card title="Platform Support" href="/framework/platform-support">
+    Understand how the framework abstracts Windows, Linux, macOS, Android, and iOS, including HWCPipe counters and Tracy profiler integration.
+  </Card>
+</CardGroup>

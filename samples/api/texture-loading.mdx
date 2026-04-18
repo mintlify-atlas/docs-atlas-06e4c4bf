@@ -1,0 +1,225 @@
+---
+title: "Texture Loading: Vulkan Images and Samplers Explained"
+description: "How to load a KTX texture, upload mip levels through a staging buffer, perform image layout transitions, create a sampler, and bind it as a descriptor."
+keywords: ["vulkan", "texture", "image", "sampler", "staging buffer", "mip levels", "image layout", "ktx", "descriptor"]
+---
+
+Vulkan does not have a default way to load images. To get a texture onto the GPU you must allocate a `VkImage`, upload pixel data through a staging buffer, transition the image through a sequence of layouts, create a `VkImageView`, create a `VkSampler`, and finally bind all three to a descriptor set before the shader can sample from it. The Texture Loading sample demonstrates this complete pipeline using a 2D KTX texture with pre-computed mip levels. It also shows why optimal tiling — rather than linear tiling — is the right choice for textures that shaders will read.
+
+The `TextureLoading` class (defined in `texture_loading.h`) holds all required objects in a single `Texture` struct:
+
+```cpp
+struct Texture
+{
+    VkSampler      sampler;
+    VkImage        image;
+    VkImageLayout  image_layout;
+    VkDeviceMemory device_memory;
+    VkImageView    view;
+    uint32_t       width, height;
+    uint32_t       mip_levels;
+} texture;
+```
+
+## Tiling modes
+
+Vulkan images can be stored in two tiling modes. This sample comments on both:
+
+- **Linear tiling** stores texels in row-major order like a regular CPU array. It supports mapping and direct CPU writes but is poorly supported for sampling and is slow on GPU hardware that expects a tiled layout. Use linear tiling only as a last resort when buffer copies are not an option.
+- **Optimal tiling** stores texels in a hardware-specific layout optimized for the GPU's texture cache. It is not CPU-accessible; data must reach it through a buffer copy. This is the correct choice for any texture that a shader will sample from.
+
+The sample always uses optimal tiling for the final image.
+
+## Texture upload process
+
+<Steps>
+  <Step title="Load the KTX file and read metadata">
+    The sample uses the [KTX library](https://github.com/KhronosGroup/KTX-Software) to load `metalplate01_rgba.ktx`. After loading, the width, height, and mip level count are extracted from the `ktxTexture` struct:
+
+    ```cpp
+    std::string filename = vkb::fs::path::get(vkb::fs::path::Assets,
+                                               "textures/metalplate01_rgba.ktx");
+    VkFormat format = VK_FORMAT_R8G8B8A8_SRGB;
+
+    ktxTexture *ktx_texture;
+    ktxTexture_CreateFromNamedFile(filename.c_str(),
+                                   KTX_TEXTURE_CREATE_LOAD_IMAGE_DATA_BIT,
+                                   &ktx_texture);
+
+    texture.width      = ktx_texture->baseWidth;
+    texture.height     = ktx_texture->baseHeight;
+    texture.mip_levels = ktx_texture->numLevels;
+    ```
+  </Step>
+
+  <Step title="Create and fill the staging buffer">
+    A host-visible, host-coherent staging buffer is created with `VK_BUFFER_USAGE_TRANSFER_SRC_BIT`. The raw KTX pixel data is mapped into it with `vkMapMemory` and copied with `memcpy`:
+
+    ```cpp
+    VkBufferCreateInfo buffer_create_info = vkb::initializers::buffer_create_info();
+    buffer_create_info.size       = ktx_texture_size;
+    buffer_create_info.usage      = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    buffer_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VK_CHECK(vkCreateBuffer(get_device().get_handle(), &buffer_create_info,
+                             nullptr, &staging_buffer));
+
+    // Allocate and bind host-visible memory
+    memory_allocate_info.memoryTypeIndex =
+        get_device().get_gpu().get_memory_type(
+            memory_requirements.memoryTypeBits,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    VK_CHECK(vkAllocateMemory(get_device().get_handle(), &memory_allocate_info,
+                               nullptr, &staging_memory));
+    VK_CHECK(vkBindBufferMemory(get_device().get_handle(), staging_buffer,
+                                staging_memory, 0));
+
+    uint8_t *data;
+    VK_CHECK(vkMapMemory(get_device().get_handle(), staging_memory, 0,
+                          memory_requirements.size, 0, (void **) &data));
+    memcpy(data, ktx_image_data, ktx_texture_size);
+    vkUnmapMemory(get_device().get_handle(), staging_memory);
+    ```
+  </Step>
+
+  <Step title="Build per-mip copy regions">
+    The KTX library stores each mip level at a known byte offset within the texture data. A `VkBufferImageCopy` region is built for each level so the copy command can transfer all mip levels in a single `vkCmdCopyBufferToImage` call:
+
+    ```cpp
+    std::vector<VkBufferImageCopy> buffer_copy_regions;
+    for (uint32_t i = 0; i < texture.mip_levels; i++)
+    {
+        ktx_size_t offset;
+        ktxTexture_GetImageOffset(ktx_texture, i, 0, 0, &offset);
+
+        VkBufferImageCopy buffer_copy_region               = {};
+        buffer_copy_region.imageSubresource.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
+        buffer_copy_region.imageSubresource.mipLevel       = i;
+        buffer_copy_region.imageSubresource.baseArrayLayer = 0;
+        buffer_copy_region.imageSubresource.layerCount     = 1;
+        buffer_copy_region.imageExtent.width               = ktx_texture->baseWidth >> i;
+        buffer_copy_region.imageExtent.height              = ktx_texture->baseHeight >> i;
+        buffer_copy_region.imageExtent.depth               = 1;
+        buffer_copy_region.bufferOffset                    = offset;
+        buffer_copy_regions.push_back(buffer_copy_region);
+    }
+    ```
+  </Step>
+
+  <Step title="Create the device-local image with optimal tiling">
+    The destination image is allocated in device-local memory (`VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT`). Its initial layout is `VK_IMAGE_LAYOUT_UNDEFINED` because we will immediately transition it before copying:
+
+    ```cpp
+    VkImageCreateInfo image_create_info = vkb::initializers::image_create_info();
+    image_create_info.imageType     = VK_IMAGE_TYPE_2D;
+    image_create_info.format        = format;
+    image_create_info.mipLevels     = texture.mip_levels;
+    image_create_info.arrayLayers   = 1;
+    image_create_info.samples       = VK_SAMPLE_COUNT_1_BIT;
+    image_create_info.tiling        = VK_IMAGE_TILING_OPTIMAL;
+    image_create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    image_create_info.extent        = {texture.width, texture.height, 1};
+    image_create_info.usage         = VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                                    | VK_IMAGE_USAGE_SAMPLED_BIT;
+    VK_CHECK(vkCreateImage(get_device().get_handle(), &image_create_info,
+                            nullptr, &texture.image));
+    ```
+  </Step>
+
+  <Step title="Transition layout and copy from staging buffer">
+    Two image layout transitions bracket the copy. The first moves the image from `UNDEFINED` to `TRANSFER_DST_OPTIMAL` so the GPU can write into it. After the copy, a second transition moves it to `SHADER_READ_ONLY_OPTIMAL` so the fragment shader can sample from it:
+
+    ```cpp
+    // Transition 1: UNDEFINED → TRANSFER_DST_OPTIMAL
+    image_memory_barrier.srcAccessMask = 0;
+    image_memory_barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    image_memory_barrier.oldLayout     = VK_IMAGE_LAYOUT_UNDEFINED;
+    image_memory_barrier.newLayout     = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+
+    vkCmdPipelineBarrier(
+        copy_command,
+        VK_PIPELINE_STAGE_HOST_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0, 0, nullptr, 0, nullptr,
+        1, &image_memory_barrier);
+
+    // Copy all mip levels from staging buffer to device-local image
+    vkCmdCopyBufferToImage(
+        copy_command,
+        staging_buffer,
+        texture.image,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        static_cast<uint32_t>(buffer_copy_regions.size()),
+        buffer_copy_regions.data());
+
+    // Transition 2: TRANSFER_DST_OPTIMAL → SHADER_READ_ONLY_OPTIMAL
+    image_memory_barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    image_memory_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    image_memory_barrier.oldLayout     = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    image_memory_barrier.newLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+    vkCmdPipelineBarrier(
+        copy_command,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        0, 0, nullptr, 0, nullptr,
+        1, &image_memory_barrier);
+
+    texture.image_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    get_device().flush_command_buffer(copy_command, queue, true);
+    ```
+  </Step>
+
+  <Step title="Create the sampler">
+    In Vulkan, sampling parameters are stored in a separate `VkSampler` object, not in the image or image view. This allows you to sample the same image in multiple ways (for example, with and without anisotropic filtering) using different sampler objects without recreating any descriptors. The sample enables anisotropic filtering when the physical device supports it and sets `maxLod` to the mip level count:
+
+    ```cpp
+    VkSamplerCreateInfo sampler = vkb::initializers::sampler_create_info();
+    sampler.magFilter    = filter;    // VK_FILTER_LINEAR when supported
+    sampler.minFilter    = filter;
+    sampler.mipmapMode   = mipmap_mode;
+    sampler.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    sampler.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    sampler.mipLodBias   = 0.0f;
+    sampler.compareOp    = VK_COMPARE_OP_NEVER;
+    sampler.minLod       = 0.0f;
+    sampler.maxLod       = static_cast<float>(texture.mip_levels);
+
+    if (get_device().get_gpu().get_features().samplerAnisotropy)
+    {
+        sampler.maxAnisotropy    =
+            get_device().get_gpu().get_properties().limits.maxSamplerAnisotropy;
+        sampler.anisotropyEnable = VK_TRUE;
+    }
+    sampler.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+    VK_CHECK(vkCreateSampler(get_device().get_handle(), &sampler, nullptr,
+                              &texture.sampler));
+    ```
+  </Step>
+
+  <Step title="Create the image view and bind the descriptor">
+    Shaders do not access `VkImage` objects directly; they require a `VkImageView` that specifies the image type, format, component swizzle, and accessible mip range. The image, view, and sampler are then combined in a `VkDescriptorImageInfo` and written into the descriptor set:
+
+    ```cpp
+    VkImageViewCreateInfo view = vkb::initializers::image_view_create_info();
+    view.viewType              = VK_IMAGE_VIEW_TYPE_2D;
+    view.format                = format;
+    view.components            = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G,
+                                   VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_A};
+    view.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
+    view.subresourceRange.baseMipLevel   = 0;
+    view.subresourceRange.levelCount     = texture.mip_levels;
+    view.subresourceRange.baseArrayLayer = 0;
+    view.subresourceRange.layerCount     = 1;
+    view.image                           = texture.image;
+    VK_CHECK(vkCreateImageView(get_device().get_handle(), &view, nullptr,
+                                &texture.view));
+    ```
+  </Step>
+</Steps>
+
+## Descriptor binding
+
+The texture is exposed to the shader as a `VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER` binding. A combined image sampler packs the `VkImageView` and `VkSampler` into a single descriptor, which is the most common way to bind textures in Vulkan. The descriptor set layout binds the sampler at location 1 in the fragment shader stage.
+
+The sample also exposes a UI slider that lets you interactively adjust the LOD bias of the sampler at runtime, which clearly shows the effect of each mip level on texture quality.

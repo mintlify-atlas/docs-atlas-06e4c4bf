@@ -1,0 +1,89 @@
+---
+title: "Build Vulkan Samples on Linux"
+description: "Build Vulkan Samples on Linux with CMake and a C++20 compiler. Covers apt dependencies, window system selection (X11, Wayland, direct-to-display), and build commands."
+keywords: ["vulkan", "build", "linux", "cmake", "apt", "unix makefiles", "wayland", "x11"]
+---
+
+Linux builds use CMake with Unix Makefiles. You need CMake 3.12 or later and a C++20-compatible compiler such as GCC or Clang. Most samples also require 3D model assets from the `Vulkan-Samples-Assets` submodule — make sure you cloned the repository with `--recurse-submodules`.
+
+## Dependencies
+
+- CMake v3.12+
+- A C++20 compiler (GCC or Clang)
+
+Install the required system packages with `apt`:
+
+```bash
+sudo apt-get install cmake g++ xorg-dev libglu1-mesa-dev libwayland-dev libxkbcommon-dev
+```
+
+## Window system selection
+
+The samples support multiple window systems on Linux. The default is X11 Xcb. Pass `VKB_WSI_SELECTION` to the CMake configure command to choose a different backend:
+
+| `VKB_WSI_SELECTION` value | Window system |
+|---|---|
+| `XCB` | X11 Xcb (default) |
+| `XLIB` | X11 Xlib |
+| `WAYLAND` | Wayland |
+| `D2D` | Direct to Display (`VK_KHR_DISPLAY`) |
+
+## Build steps
+
+<Steps>
+  <Step title="Install dependencies">
+    ```bash
+    sudo apt-get install cmake g++ xorg-dev libglu1-mesa-dev libwayland-dev libxkbcommon-dev
+    ```
+  </Step>
+
+  <Step title="Generate the build files">
+    Run the following command from the root of the repository:
+
+    ```bash
+    cmake -G "Unix Makefiles" -Bbuild/linux -DCMAKE_BUILD_TYPE=Release
+    ```
+
+    To build with Wayland instead of X11, add `-DVKB_WSI_SELECTION=WAYLAND`:
+
+    ```bash
+    cmake -G "Unix Makefiles" -Bbuild/linux -DCMAKE_BUILD_TYPE=Release -DVKB_WSI_SELECTION=WAYLAND
+    ```
+  </Step>
+
+  <Step title="Build the project">
+    Compile the `vulkan_samples` target using all available CPU cores:
+
+    ```bash
+    cmake --build build/linux --config Release --target vulkan_samples -j$(nproc)
+    ```
+  </Step>
+
+  <Step title="Run a sample">
+    Run the compiled binary to verify the build succeeded:
+
+    ```bash
+    ./build/linux/app/bin/Release/x86_64/vulkan_samples --help
+    ```
+
+    Replace `--help` with `sample <sample_name>` to run a specific sample.
+  </Step>
+</Steps>
+
+## CMake options
+
+You can customize the build by passing additional `-D` flags to the CMake configure command. Common options include:
+
+| Option | Default | Description |
+|---|---|---|
+| `VKB_BUILD_SAMPLES` | `ON` | Build all samples |
+| `VKB_BUILD_TESTS` | `OFF` | Build tests |
+| `VKB_VALIDATION_LAYERS` | `OFF` | Enable Vulkan validation layers |
+| `VKB_WARNINGS_AS_ERRORS` | `ON` | Treat compiler warnings as errors |
+| `VKB_PROFILING` | `OFF` | Enable Tracy profiler integration |
+
+For example, to enable validation layers:
+
+```bash
+cmake -G "Unix Makefiles" -Bbuild/linux -DCMAKE_BUILD_TYPE=Release -DVKB_VALIDATION_LAYERS=ON
+```

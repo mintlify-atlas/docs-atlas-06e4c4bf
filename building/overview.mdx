@@ -1,0 +1,154 @@
+---
+title: 'Build Vulkan Samples: Platforms, Prerequisites & Setup'
+description: 'Set up the CMake-based build system for Vulkan Samples on Windows, Linux, macOS, and Android, including CMake options, QA tools, and asset setup.'
+keywords: ['vulkan samples', 'build', 'cmake', 'windows', 'linux', 'macos', 'android', 'prerequisites', 'setup']
+---
+
+The Vulkan Samples project uses CMake (v3.12 or later) as its build system and is written in C++20. It supports Windows, Linux, macOS, and Android. Before building for a specific platform, make sure you have cloned the repository with all submodules — the 3D model assets are included as a git submodule and are required by most samples.
+
+```bash
+git clone --recurse-submodules https://github.com/KhronosGroup/Vulkan-Samples.git
+cd Vulkan-Samples
+```
+
+## Platform build guides
+
+Select your target platform to go to the detailed build instructions.
+
+<CardGroup cols={2}>
+  <Card title="Windows" icon="windows" href="/building/windows">
+    CMake + Visual Studio 2017 or above. Requires Python 3.
+  </Card>
+  <Card title="Linux" icon="linux" href="/building/linux">
+    CMake + GCC or Clang with C++20 support. Supports X11, Xlib, Wayland, and Direct to Display.
+  </Card>
+  <Card title="macOS" icon="apple" href="/building/macos">
+    CMake + Xcode v12. Requires the LunarG Vulkan SDK and Command Line Tools.
+  </Card>
+  <Card title="Android" icon="android" href="/building/android">
+    Android Studio (recommended) or Gradle CLI. Requires JDK 8+, Android SDK, and NDK r23+.
+  </Card>
+</CardGroup>
+
+<Tabs>
+  <Tab title="Windows">
+    See the full [Windows build guide](/building/windows). Key dependencies:
+    - CMake v3.12+
+    - Python 3
+    - Visual Studio 2017 or above
+
+    ```bash
+    cmake -G "Visual Studio 17 2022" -A x64 -S . -Bbuild/windows
+    cmake --build build/windows --config Release --target vulkan_samples
+    ```
+  </Tab>
+  <Tab title="Linux">
+    See the full [Linux build guide](/building/linux). Install dependencies with:
+
+    ```bash
+    sudo apt-get install cmake g++ xorg-dev libglu1-mesa-dev libwayland-dev libxkbcommon-dev
+    ```
+
+    ```bash
+    cmake -G "Unix Makefiles" -Bbuild/linux -DCMAKE_BUILD_TYPE=Release
+    cmake --build build/linux --config Release --target vulkan_samples -j$(nproc)
+    ```
+  </Tab>
+  <Tab title="macOS">
+    See the full [macOS build guide](/building/macos). Requires the [Vulkan SDK](https://sdk.lunarg.com/sdk/download/latest/mac/vulkan_sdk.dmg) and Xcode v12+.
+
+    ```bash
+    source /PATH/TO/VULKAN/SDK/setup-env.sh
+    cmake -Bbuild/mac -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_SYSROOT=macosx -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3
+    cmake --build build/mac --config Release --target vulkan_samples -j$(sysctl -n hw.ncpu)
+    ```
+  </Tab>
+  <Tab title="Android">
+    See the full [Android build guide](/building/android). Required environment variables:
+
+    ```bash
+    export JAVA_HOME=<SYSTEM_DIR>/java
+    export ANDROID_HOME=<WORK_DIR>/android-sdk
+    export ANDROID_NDK_HOME=<WORK_DIR>/android-ndk
+    ```
+
+    Generate and build the Gradle project:
+
+    ```bash
+    ./scripts/generate.py android
+    cd build/android_gradle
+    gradle assembleRelease
+    adb install app/build/outputs/apk/release/vulkan_samples-release.apk
+    ```
+  </Tab>
+</Tabs>
+
+## CMake options
+
+The following options control what gets built and which features are enabled. Pass them with `-D<OPTION>=<VALUE>` when invoking CMake.
+
+| Option | Default | Description |
+|---|---|---|
+| `VKB_BUILD_SAMPLES` | `ON` | Build all samples. Set to `OFF` to skip. |
+| `VKB_BUILD_TESTS` | `OFF` | Build all tests. |
+| `VKB_VALIDATION_LAYERS` | `OFF` | Enable Vulkan validation layers. |
+| `VKB_VALIDATION_LAYERS_GPU_ASSISTED` | `OFF` | Enable GPU-assisted validation, used primarily for `VK_EXT_descriptor_indexing`. |
+| `VKB_VALIDATION_LAYERS_BEST_PRACTICES` | `OFF` | Enable best practices validation layers. |
+| `VKB_VALIDATION_LAYERS_SYNCHRONIZATION` | `OFF` | Enable synchronization validation layers. |
+| `VKB_VULKAN_DEBUG` | `ON` | Enable `VK_EXT_debug_utils` or `VK_EXT_debug_marker` if supported. Adds debug names for Vulkan objects and markers/labels in command buffers. |
+| `VKB_WARNINGS_AS_ERRORS` | `ON` | Treat all compiler warnings as errors. |
+| `VKB_PROFILING` | `OFF` | Enable profiling via the [Tracy profiler](https://github.com/wolfpld/tracy) (v0.10.0). Not supported on Android. |
+| `VKB_SKIP_SLANG_SHADER_COMPILATION` | `OFF` | Skip compiling Slang shaders even if a Slang compiler is found. Precompiled SPIR-V files are still available. |
+
+<Note>
+  Individual samples can also be toggled with `VKB_<SAMPLE_NAME>` options (e.g., `-DVKB_hello_triangle=OFF`). Defaults to `ON`.
+</Note>
+
+<Tip>
+  Enable `VKB_VALIDATION_LAYERS` during development to catch incorrect API usage early. Remove it for release builds — validation layers add CPU overhead that is not present in the Vulkan driver itself.
+</Tip>
+
+### Tracy profiler
+
+When `VKB_PROFILING=ON` is set, the build uses Tracy v0.10.0. You must use the matching Tracy Profiler client version or you will get a protocol mismatch error.
+
+- **Windows**: Download the profiler from the [Tracy v0.10.0 release page](https://github.com/wolfpld/tracy/releases/tag/v0.10).
+- **Other platforms**: Build the profiler from source. See the [Tracy documentation (PDF)](https://github.com/wolfpld/tracy/releases/download/v0.10/tracy.pdf) for instructions.
+
+## Quality assurance tools
+
+The project uses a small set of tools as part of its CI/CD process. If your local environment has different tool versions than those used in CI, you may see warnings or errors when pushing.
+
+| Tool | Repository |
+|---|---|
+| Doxygen | [KhronosGroupActions/doxygen](https://github.com/KhronosGroupActions/doxygen) |
+| Clang Format / Clang Tidy | [KhronosGroupActions/clang-tools](https://github.com/KhronosGroupActions/clang-tools) |
+| Snake Case Check | [KhronosGroupActions/snake-case-check](https://github.com/KhronosGroupActions/snake-case-check) |
+| Android NDK | [KhronosGroupActions/android-ndk-build](https://github.com/KhronosGroupActions/android-ndk-build) |
+
+For Windows builds, it is recommended to use `clang-format-15`, which is compatible with the styles in the project's `.clang-format` file and is included with Visual Studio 2022.
+
+## 3D model assets
+
+Most samples require 3D models downloaded from [KhronosGroup/Vulkan-Samples-Assets](https://github.com/KhronosGroup/Vulkan-Samples-Assets). That repository is referenced as a git submodule, so if you cloned with `--recurse-submodules` the models will already be available locally under `./assets/`.
+
+### Syncing assets to Android
+
+On Android, Gradle runs CMake, which automatically syncs assets to the device when there has been a change. To sync manually, run:
+
+```bash
+adb push --sync assets /sdcard/Android/data/com.khronos.vulkan_samples/files/
+adb push --sync shaders /sdcard/Android/data/com.khronos.vulkan_samples/files/
+```
+
+### Enabling performance data on Android
+
+Performance data requires profiling to be enabled on the device. Some devices disable it by default. Enable it via adb:
+
+```bash
+adb shell setprop security.perf_harden 0
+```
+
+<Note>
+  Performance data is captured using [HWCPipe](https://github.com/ARM-software/HWCPipe). Visit that project for details on how to integrate it into your own pipeline.
+</Note>

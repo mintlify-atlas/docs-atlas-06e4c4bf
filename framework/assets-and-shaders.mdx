@@ -1,0 +1,164 @@
+---
+title: "Loading Assets and Shaders in Vulkan Samples Framework"
+description: "Load glTF 2.0 models, KTX textures, and GLSL, HLSL, or Slang shaders with the framework's built-in loaders and runtime SPIR-V compilation."
+---
+
+The framework supports three categories of asset: glTF 2.0 scene and mesh files, KTX GPU texture containers, and textual shader sources in GLSL, HLSL, or Slang. All three are loaded through helper methods on the base classes and automatically integrated into the framework's resource and scene-graph systems. Shaders are compiled to SPIR-V at runtime so that the same source file can target different hardware without pre-baked binaries.
+
+## glTF model loading
+
+The framework uses [tinygltf](https://github.com/syoyo/tinygltf) under the hood, wrapped by `GLTFLoader` (declared in `gltf_loader.h`) and its Vulkan-Hpp counterpart `HPPGLTFLoader`. Mesh data is uploaded to Vulkan buffers and images are loaded into Vulkan images as part of the loading process.
+
+The two base classes expose different loading APIs that reflect their different levels of abstraction.
+
+<CodeGroup>
+```cpp High-Level (VulkanSample)
+// The high-level base class manages a single scene.
+// Call load_scene() inside prepare(); the framework draws it automatically.
+bool MySample::prepare(const vkb::ApplicationOptions &options)
+{
+    scene = load_scene("filename.gltf");
+}
+```
+
+```cpp API (ApiVulkanSample)
+// my_sample.h
+class MyApiSample : public ApiVulkanSample
+{
+    std::unique_ptr<vkb::sg::SubMesh> modelA;
+    std::unique_ptr<vkb::sg::SubMesh> modelB;
+    ...
+}
+
+// my_sample.cpp
+bool MyApiSample::prepare(const vkb::ApplicationOptions &options)
+{
+    modelA = load_model("filenameA.gltf");
+    modelB = load_model("filenameB.gltf");
+}
+
+void MyApiSample::build_command_buffers()
+{
+    vkBeginCommandBuffer(...);
+    ...
+    draw_model(modelA, draw_cmd_buffers[i]);
+    ...
+    draw_model(modelB, draw_cmd_buffers[i]);
+    ...
+    vkEndCommandBufer(...);
+}
+```
+</CodeGroup>
+
+### `load_model` signature
+
+`load_model` is a member of `ApiVulkanSample` and returns a `SubMesh` rather than a full scene:
+
+```cpp
+std::unique_ptr<vkb::sg::SubMesh> load_model(
+    const std::string &file,
+    uint32_t           index                       = 0,
+    bool               storage_buffer              = false,
+    VkBufferUsageFlags additional_buffer_usage_flags = 0);
+```
+
+Set `storage_buffer = true` to store vertex and index data in an SSBO instead of vertex/index buffers. Pass `additional_buffer_usage_flags` to add extra `VkBufferUsageFlags` to the vertex and index buffers (for example, `VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR` for ray tracing).
+
+## KTX texture loading
+
+The framework supports the [KTX](https://www.khronos.org/ktx/) GPU container format. KTX supports a wide range of image formats — basic RGBA, BCn, ETC2, ASTC, and others — so the same loading path handles both uncompressed and compressed textures.
+
+```cpp
+texture = load_texture("rgba_texture.ktx", vkb::sg::Image::Color);
+```
+
+The `ContentType` second argument tells the framework how to interpret the pixel data (sRGB vs. linear, color vs. normal map, etc.). Three variants are available on `ApiVulkanSample`:
+
+```cpp
+// 2D texture
+Texture load_texture(const std::string &file, vkb::sg::Image::ContentType content_type);
+
+// 2D texture array
+Texture load_texture_array(const std::string &file, vkb::sg::Image::ContentType content_type);
+
+// Cubemap
+Texture load_texture_cubemap(const std::string &file, vkb::sg::Image::ContentType content_type);
+```
+
+### Creating descriptors from textures
+
+A loaded `Texture` can be turned into a `VkDescriptorImageInfo` with a single call:
+
+```cpp
+VkDescriptorImageInfo  image_descriptor = create_descriptor(texture);
+```
+
+The overload for buffers works the same way:
+
+```cpp
+VkDescriptorBufferInfo create_descriptor(
+    vkb::core::BufferC &buffer,
+    VkDeviceSize        size   = VK_WHOLE_SIZE,
+    VkDeviceSize        offset = 0);
+```
+
+## Shader loading and SPIR-V compilation
+
+### GLSL (default)
+
+GLSL is the default shading language. Shaders are compiled to SPIR-V at runtime. The two base classes wire shaders into the pipeline in different ways.
+
+<CodeGroup>
+```cpp High-Level (VulkanSample)
+// Shaders are attached to a ForwardSubpass and added to a RenderPipeline.
+vkb::ShaderSource vert_shader("vs.vert");
+vkb::ShaderSource frag_shader("fs.frag");
+auto              scene_subpass = std::make_unique<vkb::ForwardSubpass>(
+    get_render_context(), std::move(vert_shader), std::move(frag_shader), *scene, *camera);
+
+auto render_pipeline = vkb::RenderPipeline();
+render_pipeline.add_subpass(std::move(scene_subpass));
+
+set_render_pipeline(std::move(render_pipeline));
+```
+
+```cpp API (ApiVulkanSample)
+// Shaders are loaded as VkPipelineShaderStageCreateInfo for explicit pipeline creation.
+std::array<VkPipelineShaderStageCreateInfo, 2> shader_stages;
+...
+shader_stages[0] = load_shader("vs.vert", VK_SHADER_STAGE_VERTEX_BIT);
+shader_stages[1] = load_shader("fs.frag", VK_SHADER_STAGE_FRAGMENT_BIT);
+VK_CHECK(vkCreateGraphicsPipelines(
+    get_device().get_handle(), pipeline_cache, 1, &pipeline_create_info, nullptr, &pipeline));
+```
+</CodeGroup>
+
+### HLSL and Slang
+
+The framework also supports HLSL and Slang shader sources. The active shading language is a static setting on `vkb::Application`:
+
+```cpp
+// Set from a plugin or command-line argument before the sample runs
+vkb::Application::set_shading_language(vkb::ShadingLanguage::HLSL);
+vkb::Application::set_shading_language(vkb::ShadingLanguage::SLANG);
+```
+
+`get_shader_folder()` returns the appropriate subfolder name (`"glsl"`, `"hlsl"`, or `"slang"`) so shader-loading code can resolve paths without hardcoding the language.
+
+<Note>
+Slang-generated shaders require a SPIR-V environment that Vulkan 1.0 cannot satisfy. When using Slang, the framework automatically asserts that the API version is at least 1.1 and adds the following device extensions: `VK_KHR_SPIRV_1_4`, `VK_KHR_SHADER_FLOAT_CONTROLS`, and `VK_KHR_SHADER_DRAW_PARAMETERS`. Call `set_api_version(VK_API_VERSION_1_1)` or higher in your constructor.
+</Note>
+
+The overload of `load_shader` that takes a `sample_folder_name` resolves the correct language subfolder automatically:
+
+```cpp
+// Resolves to shaders/<sample_folder_name>/glsl/shader_filename (or hlsl/ or slang/)
+VkPipelineShaderStageCreateInfo load_shader(
+    const std::string      &sample_folder_name,
+    const std::string      &shader_filename,
+    VkShaderStageFlagBits   stage);
+```
+
+### Runtime SPIR-V compilation
+
+All three shading languages go through runtime compilation to SPIR-V. The compiled binary is cached by the framework's `ResourceCache` so the compilation cost is paid only once per unique source + stage combination. There is no need to ship pre-compiled `.spv` files alongside samples.

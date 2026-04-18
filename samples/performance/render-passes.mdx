@@ -1,0 +1,111 @@
+---
+title: "Render Passes: Subpasses and Load/Store Optimization"
+description: "How Vulkan render pass load/store ops and subpasses reduce memory bandwidth on tile-based mobile GPUs using DONT_CARE and LAZILY_ALLOCATED memory."
+keywords: ["vulkan", "render pass", "load op", "store op", "dont care", "tile-based rendering", "mobile gpu", "bandwidth", "depth attachment"]
+---
+
+Vulkan render passes use attachments to describe input and output render targets. How you configure the load and store operations on each attachment has a direct, measurable effect on memory bandwidth — particularly on tile-based GPU architectures where the cost of reading or writing attachment data to external memory is significant. This sample lets you toggle between different `loadOp` and `storeOp` combinations at runtime and observe the bandwidth change in the live HWCPipe graph.
+
+<Note>
+The bandwidth figures in this page were measured on an Arm Mali GPU. Tile-based architectures — including Qualcomm Adreno and Imagination PowerVR — apply the same cost model: loading an attachment fetches data from external memory into tile memory at the start of the pass, and storing it writes data back to external memory at the end. The guidance here applies to all of these architectures.
+</Note>
+
+## Attachment description
+
+During render pass creation every attachment — color or depth-stencil — is described by a `VkAttachmentDescription`. Two fields on that struct control bandwidth: `loadOp` and `storeOp`.
+
+```cpp
+VkAttachmentDescription desc = {};
+desc.loadOp  = VK_ATTACHMENT_LOAD_OP_*;
+desc.storeOp = VK_ATTACHMENT_STORE_OP_*;
+```
+
+## Color attachment load operation
+
+The sample renders a scene with a single color attachment that is a swapchain image used for presentation. Because the application draws over the entire framebuffer, the previous contents of that image are never needed at the start of the pass.
+
+**`LOAD_OP_LOAD`** — fetches the full attachment from external memory before the pass begins. When the contents are not actually used, this is pure wasted bandwidth.
+
+**`LOAD_OP_CLEAR`** — clears the attachment to a specified color without fetching from external memory. The GPU can fill tile memory directly.
+
+```cpp
+VkAttachmentDescription color_desc = {};
+color_desc.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+
+// Set the clear value when beginning the render pass
+VkClearValue clear = {};
+clear.color = {0.5f, 0.5f, 0.5f, 1.0f};
+
+VkRenderPassBeginInfo begin = {};
+begin.clearValueCount = 1;
+begin.pClearValues    = &clear;
+```
+
+**`LOAD_OP_DONT_CARE`** — tells the GPU the application does not need the previous contents. Use this when the application guarantees it will write every pixel before reading.
+
+<Tip>
+The bandwidth cost of unnecessarily loading an attachment can be estimated as `width × height × bpp/8 × FPS`. For a 2220×1080 32-bit color attachment at ~60 FPS that is roughly 575 MiB/s. Switching from `LOAD_OP_LOAD` to `LOAD_OP_CLEAR` in the sample reduced External Read Bytes by `1533.9 − 933.7 = 600.2 MiB/s` — close to that estimate.
+</Tip>
+
+## Depth attachment store operation
+
+After the main render pass the sample has no second pass that needs to read the depth attachment. Storing it to external memory serves no purpose.
+
+```cpp
+VkAttachmentDescription depth_desc = {};
+depth_desc.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+```
+
+Setting `STORE_OP_DONT_CARE` saved `986.3 − 431.5 = 554.8 MiB/s` in external write transactions — again consistent with the cost of flushing a full-resolution depth image at ~60 FPS.
+
+## Lazily allocated depth memory
+
+When the depth attachment uses `STORE_OP_DONT_CARE` it never needs to be written to external memory. Tile-based GPUs can take advantage of a special memory property for this case:
+
+```cpp
+VmaAllocationCreateInfo depth_alloc = {};
+depth_alloc.preferredFlags = VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT;
+```
+
+Combine this with the `TRANSIENT_ATTACHMENT` usage flag so the GPU knows the image only lives for the duration of a single render pass:
+
+```cpp
+VkImageCreateInfo depth_info = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+depth_info.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                   VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+```
+
+With `LAZILY_ALLOCATED` memory the depth image may not require any physical backing store on tile-based GPUs that can keep the whole depth buffer in on-chip tile memory.
+
+## Avoiding vkCmdClear functions
+
+`vkCmdClearColorImage` and `vkCmdClearDepthStencilImage` can be replaced by `loadOp = LOAD_OP_CLEAR`. Using `vkCmdClear*` inside or before a render pass causes the GPU to run a per-fragment clear shader, which the sample measured as approximately 6 million additional fragment cycles per second. The `loadOp` path is free by comparison because the GPU handles it as a tile memory initialization step with no per-fragment overhead.
+
+`vkCmdClearAttachments` does have legitimate uses — for example clearing a sub-region of an attachment mid-pass — but it should not be used as a substitute for `loadOp`.
+
+## Render area granularity
+
+The render area passed to `VkRenderPassBeginInfo` should align with the value returned by `vkGetRenderAreaGranularity`. A render area is optimal when:
+
+- `offset.x` is a multiple of the granularity width
+- `offset.y` is a multiple of the granularity height
+- `offset.x + extent.width` equals the framebuffer width, or `extent.width` is a multiple of the granularity width
+- `offset.y + extent.height` equals the framebuffer height, or `extent.height` is a multiple of the granularity height
+
+A non-optimal render area can prevent the GPU from processing tiles efficiently.
+
+## Best practices summary
+
+**Do:**
+
+- Clear or invalidate each attachment at the start of a render pass using `loadOp = LOAD_OP_CLEAR` or `loadOp = LOAD_OP_DONT_CARE`.
+- Ensure color, depth, and stencil writes are not masked when clearing so the GPU can perform a fast tile memory clear.
+- Set `VK_ATTACHMENT_LOAD_OP_DONT_CARE` for attachments not used as input for the render pass.
+- Mark attachments that only live for a single render pass as `TRANSIENT_ATTACHMENT` backed by `LAZILY_ALLOCATED` memory and use `storeOp = STORE_OP_DONT_CARE`.
+
+**Don't:**
+
+- Use `LOAD_OP_LOAD` unless your algorithm actually relies on the initial framebuffer state.
+- Use `vkCmdClearColorImage` or `vkCmdClearDepthStencilImage` for images used inside a render pass; move the clear to `loadOp`.
+- Use `vkCmdClearAttachments` when a `loadOp` clear would be sufficient, as the command is not free unlike a load operation clear.
+- Clear by manually writing a constant color using a shader program.

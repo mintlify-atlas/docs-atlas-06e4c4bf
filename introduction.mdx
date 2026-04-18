@@ -1,0 +1,73 @@
+---
+title: "Vulkan Samples: Learn Vulkan with Real Code"
+description: "The official Khronos collection of 100+ runnable C++ Vulkan samples covering API usage, performance best practices, and modern GPU extensions."
+---
+
+Vulkan Samples is the official reference collection from The Khronos Group, providing developers with working C++ examples that demonstrate how to use Vulkan correctly and efficiently. Whether you are building your first triangle or optimizing a production renderer, these samples show you exactly how the API works with real, runnable code.
+
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/building/overview">
+    Clone the repo, install dependencies, and run your first sample on Windows, Linux, macOS, or Android.
+  </Card>
+  <Card title="Vulkan Basics" icon="graduation-cap" href="/vulkan-basics">
+    Understand how Vulkan differs from OpenGL ES and what to expect as a first-time Vulkan developer.
+  </Card>
+  <Card title="API Samples" icon="code" href="/samples/api/overview">
+    Minimal, focused samples that demonstrate core Vulkan features — from Hello Triangle to compute shaders.
+  </Card>
+  <Card title="Performance Samples" icon="gauge-high" href="/samples/performance/overview">
+    Best-practice tutorials with real-time GPU profiling showing the impact of each optimization.
+  </Card>
+  <Card title="Extension Samples" icon="puzzle-piece" href="/samples/extensions/overview">
+    Demonstrations of modern Vulkan extensions including ray tracing, mesh shading, and dynamic rendering.
+  </Card>
+  <Card title="Framework Guide" icon="layer-group" href="/framework/overview">
+    Learn the shared C++ framework that powers every sample — base classes, asset loading, and more.
+  </Card>
+</CardGroup>
+
+## What's included
+
+Vulkan Samples is organized into three major categories:
+
+- **API samples** — Self-contained examples showing how to use specific Vulkan features at the API level with minimal abstraction. Start here if you are new to Vulkan.
+- **Performance samples** — Advanced tutorials demonstrating best practices for mobile and desktop GPUs, each paired with live profiling data so you can see the performance difference directly.
+- **Extension samples** — Focused demonstrations of Vulkan extensions such as `VK_KHR_ray_tracing_pipeline`, `EXT_mesh_shader`, `KHR_dynamic_rendering`, and many more.
+
+All samples are written in C++20 and run on Windows, Linux, macOS, and Android. Every sample targets at least Vulkan 1.1; some require a higher version or specific extensions.
+
+## Getting started
+
+<Steps>
+  <Step title="Clone the repository">
+    Clone with submodules to include the required 3D assets:
+    ```bash
+    git clone --recurse-submodules https://github.com/KhronosGroup/Vulkan-Samples.git
+    cd Vulkan-Samples
+    ```
+  </Step>
+  <Step title="Follow platform build instructions">
+    Select your platform and follow the build guide:
+    - [Windows](/building/windows)
+    - [Linux](/building/linux)
+    - [macOS](/building/macos)
+    - [Android](/building/android)
+  </Step>
+  <Step title="Run a sample">
+    After building, launch the sample viewer and select any sample from the list, or pass a sample name on the command line.
+  </Step>
+  <Step title="Explore the source">
+    Each sample lives in its own directory under `samples/` and includes a `README` explaining the concepts covered.
+  </Step>
+</Steps>
+
+## Requirements
+
+<Note>
+A GPU supporting **Vulkan 1.1** or newer is required to run the samples. Some extension samples require Vulkan 1.2, 1.3, or specific vendor extensions. Your compiler must support **C++20**.
+</Note>
+
+- **Compiler**: GCC, Clang, or MSVC with C++20 support
+- **Build system**: CMake 3.12+
+- **Runtime**: Vulkan 1.1+ capable GPU and driver
+- **Assets**: Automatically fetched via git submodule (`./assets/`)
